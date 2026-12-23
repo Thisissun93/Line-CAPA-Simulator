@@ -209,3 +209,20 @@ export function timerBars(groups, { width = 980, labelW = 200, rightW = 300 } = 
   }
   return `<svg viewBox="0 0 ${width} ${y}" width="100%" role="img" aria-label="타이머 여유값">${p.join('')}</svg>`;
 }
+
+// 세로 막대(시간대·일자별 건수). vals[i], labels[i], hi = 강조 인덱스, shade(i) = 배경 색(근무조 구분)
+export function columns(vals, labels, { width = 980, height = 150, unit = '건', hi = null, shade = null } = {}) {
+  const L = 34; const B = 22; const plotW = width - L - 6; const plotH = height - B - 16;
+  const M = Math.max(1, ...vals); const bw = plotW / vals.length;
+  const p = [];
+  vals.forEach((v, i) => {
+    const x = L + i * bw;
+    if (shade) p.push(`<rect x="${x}" y="6" width="${bw}" height="${plotH + 10}" fill="${shade(i)}"/>`);
+    const h = (v / M) * plotH;
+    p.push(`<rect x="${x + bw * 0.15}" y="${16 + plotH - h}" width="${bw * 0.7}" height="${h}" fill="${i === hi ? '#dc2626' : '#475569'}" rx="2"><title>${esc(labels[i])}: ${v} ${esc(unit)}</title></rect>`);
+    if (v && bw > 16) p.push(`<text x="${x + bw / 2}" y="${12 + plotH - h}" text-anchor="middle" font-size="10" fill="#334155">${v}</text>`);
+    if (vals.length <= 12 || i % 2 === 0) p.push(`<text x="${x + bw / 2}" y="${height - 6}" text-anchor="middle" font-size="10" fill="#64748b">${esc(labels[i])}</text>`);
+  });
+  p.push(`<text x="4" y="14" font-size="10" fill="#64748b">[${esc(unit)}]</text>`);
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img">${p.join('')}</svg>`;
+}

@@ -641,3 +641,38 @@ export function runShare(spans, aS, bS) {
   }
   return known > 0 ? run / known : null;
 }
+
+// 기간 요약: 고른 기간·근무조의 고장(B)·짧은 정지(M)를 설비별·알람별·시간대별·일자별로 센다.
+// 건수[건]는 시작 시각 기준, 시간[min]은 기간·근무조와 겹치는 만큼만 · stops = analyzeLoss().stops, 시각[s]은 로그 기준, offsetS = 로그 시작 시각(자정 기준 s). shift: all | day(8~20시) | night
+export function stopSummary(stops, { fromDay = 0, toDay = 0, shift = 'all', offsetS = 0, kinds = ['B'] } = {}) {
+  if (toDay < fromDay) throw new Error('기간 끝 일자가 시작 일자보다 앞입니다.');
+  const inShift = (h) => shift === 'all' || (shift === 'day' ? h >= 8 && h < 20 : h < 8 || h >= 20);
+  const byEq = {}; const byAlarm = {}; const byHour = Array(24).fill(0); const byDay = {};
+  let n = 0; let min = 0;
+  for (const [eq, list] of Object.entries(stops || {})) {
+    for (const [s, e, kind, alarm] of list) {
+      if (!kinds.includes(kind)) continue;
+      // 시간[min]은 고른 기간·근무조와 겹치는 만큼만(시 경계로 잘라 더함), 건수는 시작 시각 기준
+      let m = 0;
+      for (let a = s + offsetS; a < e + offsetS;) {
+        const b = Math.min(e + offsetS, (Math.floor(a / 3600) + 1) * 3600);
+        const d = Math.floor(a / 86400); const h = Math.floor((a % 86400) / 3600);
+        if (d >= fromDay && d <= toDay && inShift(h)) m += (b - a) / 60;
+        a = b;
+      }
+      const clock = s + offsetS;
+      const day = Math.floor(clock / 86400); const hour = Math.floor((clock % 86400) / 3600);
+      const counted = day >= fromDay && day <= toDay && inShift(hour);
+      if (!counted && m <= 0) continue;
+      const c = counted ? 1 : 0;
+      n += c; min += m;
+      (byEq[eq] ||= { eq, n: 0, min: 0 }); byEq[eq].n += c; byEq[eq].min += m;
+      const code = String(alarm || '사유 없음').split(' ')[0];
+      (byAlarm[`${eq}|${code}`] ||= { eq, code, n: 0, min: 0 }); byAlarm[`${eq}|${code}`].n += c; byAlarm[`${eq}|${code}`].min += m;
+      if (counted) { byHour[hour] += 1; byDay[day] = (byDay[day] || 0) + 1; }
+    }
+  }
+  const sortMin = (o) => Object.values(o).sort((a, b) => b.min - a.min || b.n - a.n);
+  const peakHour = byHour.some((v) => v) ? byHour.indexOf(Math.max(...byHour)) : null;
+  return { n, min, byEq: sortMin(byEq), byAlarm: sortMin(byAlarm), byHour, byDay, peakHour };
+}
