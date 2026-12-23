@@ -6,8 +6,8 @@ import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './inv
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
-import { AGENDA_KEY, STATUS as AG_STATUS, AGENDA_OWNERS, makeItem, addItem, parseAgenda, groupByOwner, agendaText, agendaCsv } from './report.js';
-import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
+import { AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
+import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
 import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, TL_COLOR, TL_LABEL } from './charts.js';
 
@@ -81,6 +81,7 @@ const state = {
   draft: {}, // 변경안 { [자리]: 후보 id } · 적용 전
   history: [], // 변경 적용 이력(변경 취소용)
   flash: '', // 적용 직후 안내
+  repCell: '', // 회의 자료에서 원인을 볼 셀
   agenda: loadAgenda(), // 회의 안건
   swapSim: null, // { key, res }
   sim: { warmupHours: 72, reps: 5, marginWon: 2000 },
@@ -810,7 +811,7 @@ function bindCapaSeg() {
     const y = window.scrollY; render(); window.scrollTo({ top: y });
   }));
   $main.querySelectorAll('[data-cv]').forEach((b) => b.addEventListener('click', () => { state.capaView = b.dataset.cv; render(); window.scrollTo({ top: 0 }); }));
-  $main.querySelectorAll('[data-next]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.equip) selectEquip(b.dataset.equip); if (b.dataset.swapslot && SLOTS[b.dataset.swapslot]) state.swapSlot = b.dataset.swapslot; state.capaView = b.dataset.next; render(); window.scrollTo({ top: 0 }); }));
+  $main.querySelectorAll('[data-next]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.equip) selectEquip(b.dataset.equip); if (b.dataset.swapslot && SLOTS[b.dataset.swapslot]) state.swapSlot = b.dataset.swapslot; if (b.dataset.cell && state.cellSteps[b.dataset.cell]) state.cellSel = b.dataset.cell; state.capaView = b.dataset.next; render(); window.scrollTo({ top: 0 }); }));
   $main.querySelectorAll('[data-goseq]').forEach((b) => b.addEventListener('click', () => { selectEquip(b.dataset.goseq); state.capaView = 'seq'; render(); window.scrollTo({ top: 0 }); }));
   $main.querySelectorAll('[data-goline]').forEach((b) => b.addEventListener('click', () => { state.cellSel = b.dataset.goline; state.capaView = 'line'; render(); window.scrollTo({ top: 0 }); }));
 }
@@ -1534,91 +1535,174 @@ function renderLoss() {
 }
 
 // ---------- ⑥ 회의 자료 ----------
-// 화면마다 담은 안건 + 지금 상황(셀 CAPA·적용한 교체·손실 요약)을 한 장으로. 인쇄·PDF·회의록 글·CSV로 내보냄.
-function reportFacts() {
-  const facts = [];
-  for (const c of CELLS) {
-    try { const r = lineCapacity(state.cellSteps[c.id], state.hours, state.cellDemand[c.id]); facts.push(`${c.name.split('·')[0].trim()}: CAPA ${int(r.capacity)} ${c.unit}/월 · 수요 ${int(state.cellDemand[c.id])} · 병목 ${r.bottleneck}${r.shortfall > 0 ? ` · 부족 ${int(r.shortfall)}` : ' · 충족'}`); } catch { /* 입력 오류 셀은 건너뜀 */ }
-  }
-  const ch = Object.keys(SLOTS).filter((k) => state.selection[k] !== DEFAULT_SELECTION[k]);
-  if (ch.length) facts.push(`적용한 설비 교체: ${ch.map((k) => `${SLOTS[k].stepName} → ${findModel(MODELS, state.selection[k]).name}`).join(', ')}`);
+// 한눈에(셀별 CAPA ÷ 수요 차트) → 셀을 누르거나 마우스를 올리면 '왜 부족한가 TOP 3' → 안건 진척 관리
+const EQ_LOSS_LABEL = { bm: '고장', micro: '짧은 정지', pm: 'PM', setup: '모델 교체', starved: '자재 대기', blocked: '배출 대기', idle_other: '기타 대기', idle_unknown: '원인 미확인 대기' };
+function cellWhy(c) {
+  const lc = lineCapacity(state.cellSteps[c.id], state.hours, state.cellDemand[c.id]);
+  const bi = lc.rows.findIndex((x) => x.name === lc.bottleneck);
+  const sid = c.slots[bi]; const model = state.selection[sid];
+  let inner = null;
+  // 설비 안 병목 유닛은 지금 단계 CT가 그 설비 동작 분석 CT와 같을 때만 원인으로 든다(화면에서 CT를 고쳤거나 다른 Sequence를 반영했으면 근거가 다름)
+  try { const ic = innerImprovedCt(MODELS, model); const cur = lc.rows[bi].ctMin * 60; if (ic && Math.abs(cur - ic.ctS) <= 1e-6 * Math.max(1, ic.ctS)) inner = { unit: ic.unit, improvedCtS: ic.improvedCtS }; } catch { /* 계산 못 하면 생략 */ }
+  let loss = []; let alarm = null;
   const r = state.loss.res;
-  if (r && r.equipment?.length) {
+  const lm = LOG_MACHINES.find((m) => m.slot === sid);
+  if (r && lm) {
     const mf = state.hours / r.logHours;
-    const owners = groupOwners(r.owners.buckets, state.loss.ownerOf);
-    facts.push(`손실(월 환산): 가장 큰 담당 ${owners[0].owner} ${f1(owners[0].h * mf)} h/월 · 짧은 정지 ${f1(r.equipment.reduce((a, e) => a + e.h.micro, 0) * mf)} h/월 · 고장 인지+이동 ${f1((r.mttr.peopleMin / 60) * mf)} h/월`);
+    const e = r.equipment.find((x) => x.eq === lm.eq);
+    if (e) loss = Object.entries(e.h).filter(([k]) => EQ_LOSS_LABEL[k]).map(([k, h]) => ({ label: EQ_LOSS_LABEL[k] || k, hPerMonth: h * mf })).filter((x) => x.hPerMonth > 0).sort((a, b) => b.hPerMonth - a.hPerMonth);
     const days = Math.max(1, Math.ceil((r.logHours * 3600 + (r.offsetS || 0)) / 86400));
     const S = stopSummary(r.stops, { fromDay: 0, toDay: days - 1, offsetS: r.offsetS || 0 });
-    if (S.byAlarm[0]) facts.push(`고장 ${int(S.n)}건/${days}일 · 가장 큰 것 ${S.byAlarm[0].eq} ${S.byAlarm[0].code} ${int(S.byAlarm[0].n)}건 · 몰린 시간대 ${S.peakHour}시대`);
+    const a = S.byAlarm.find((x) => x.eq === lm.eq);
+    if (a) alarm = { code: a.code, n: a.n, min: a.min, minPerMonth: a.min * mf };
   }
-  return facts;
+  const w = whyShort({ rows: lc.rows, demand: state.cellDemand[c.id], hours: state.hours, inner, loss, alarm });
+  return { ...w, sid, model, cell: c, demand: state.cellDemand[c.id], eqName: lm?.eq || lc.bottleneck };
+}
+function whyText(w) {
+  return `${w.cell.name.split('·')[0].trim()}: CAPA ${int(w.capacity)} / 수요 ${int(w.demand)} 개/월 · 병목 ${w.bottleneck}\n${w.top.map((t, i) => `${i + 1}. ${t.title} — 풀면 +${int(t.lineGain)} 개/월`).join('\n')}`;
+}
+function cellBars(whys, selId) {
+  const W = 1000; const L = 190; const R = 250; const rowH = 46; const plotW = W - L - R;
+  const ratioOf = (w) => (w.demand > 0 ? w.capacity / w.demand : null); // 수요 0인 셀은 비율 없음(눈금에서 뺌)
+  const M = Math.min(3, Math.max(1.2, ...whys.map(ratioOf).filter((v) => v !== null)));
+  const x = (v) => L + (v / M) * plotW;
+  const p = [`<line x1="${x(1)}" y1="4" x2="${x(1)}" y2="${whys.length * rowH + 6}" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3"/><text x="${x(1)}" y="${whys.length * rowH + 20}" text-anchor="middle" font-size="12" fill="#dc2626">수요 100 %</text>`];
+  whys.forEach((w, i) => {
+    const y = 8 + i * rowH; const ratio = ratioOf(w); const short = ratio !== null && ratio < 1;
+    p.push(`<g data-repcell="${esc(w.cell.id)}" role="button" tabindex="0" style="cursor:pointer" aria-label="${esc(w.cell.name)} 왜 부족한가 보기">
+      <title>${esc(whyText(w))}\n(누르면 자세히)</title>
+      <rect x="0" y="${y - 4}" width="${W}" height="${rowH - 2}" rx="6" fill="${w.cell.id === selId ? '#eff6ff' : 'transparent'}"/>
+      <text x="${L - 10}" y="${y + 12}" text-anchor="end" font-size="14" font-weight="700" fill="#0f172a">${esc(w.cell.name.split('·')[0].trim())}</text>
+      <text x="${L - 10}" y="${y + 29}" text-anchor="end" font-size="11" fill="#64748b">병목 ${esc(w.bottleneck)}</text>
+      <rect x="${L}" y="${y}" width="${plotW}" height="26" rx="4" fill="#f1f5f9"/>
+      ${ratio === null ? `<text x="${L + 8}" y="${y + 18}" font-size="12" fill="#64748b">수요 0 · 비율 없음</text>` : `<rect x="${L}" y="${y}" width="${Math.max(2, x(Math.min(ratio, M)) - L)}" height="26" rx="4" fill="${short ? '#dc2626' : '#16a34a'}"/>
+      <text x="${x(Math.min(ratio, M)) + 8}" y="${y + 18}" font-size="13" font-weight="700" fill="${short ? '#b91c1c' : '#15803d'}">${Math.round(ratio * 100)} %${ratio > M ? ' ›' : ''}</text>`}
+      <text x="${W - R + 20}" y="${y + 12}" font-size="12" fill="#0f172a">${int(w.capacity)} / ${int(w.demand)} ${esc(w.cell.unit)}/월</text>
+      <text x="${W - R + 20}" y="${y + 29}" font-size="12" font-weight="700" fill="${short ? '#b91c1c' : '#15803d'}">${short ? `부족 ${int(w.shortfall)} ${esc(w.cell.unit)}/월 · 원인 보기 ›` : '수요 충족'}</text></g>`);
+  });
+  return `<svg viewBox="0 0 ${W} ${whys.length * rowH + 26}" width="100%" role="img" aria-label="셀별 CAPA ÷ 수요">${p.join('')}</svg>`;
+}
+function whyPanel(w) {
+  const c = w.cell; const label = c.name.split('·')[0].trim();
+  const nextBtn = (t) => {
+    if (t.view === 'seq') return state.equips.some((e) => e.id === w.model) ? `<button type="button" class="btn ghost sm" data-next="seq" data-equip="${esc(w.model)}">③ 설비 동작에서 보기 →</button>` : '';
+    if (t.view === 'loss') return '<button type="button" class="btn ghost sm" data-next="loss">④ 손실 발굴에서 보기 →</button>';
+    return `<button type="button" class="btn ghost sm" data-next="line" data-cell="${esc(c.id)}">② 라인 CAPA에서 보기 →</button>`;
+  };
+  const owner = (t) => (t.key === 'inner' ? '공정기술' : t.key === 'rework' ? '품질' : t.key === 'alarm' ? '설비팀' : '생산기술');
+  return `<div class="whypanel" id="why">
+    <div class="head"><h3 class="sub" style="margin:0">${esc(label)} · 왜 ${w.shortfall > 0 ? `부족한가 (부족 ${int(w.shortfall)} ${esc(c.unit)}/월)` : '여유가 적은가'}</h3>
+      <span class="muted">병목 ${esc(w.bottleneck)}의 원인을 하나씩 풀면 라인이 늘어나는 양[${esc(c.unit)}/월] · 다음 병목·수요에서 막히는 만큼까지만 · 큰 순서 TOP 3</span>
+      <button type="button" class="btn ghost sm" id="whyLink">이 요약 링크 복사</button></div>
+    ${w.top.length ? hbars(w.top.map((t, i) => ({ label: `${i + 1}. ${t.title}`.slice(0, 22), t, segs: [{ v: t.lineGain, color: ['#b91c1c', '#ea580c', '#f59e0b'][i], name: t.title }] })), { unit: `${c.unit}/월`, labelW: 220, width: 1000, max: Math.max(w.shortfall, ...w.top.map((t) => t.lineGain)) * 1.35 || 1, refLine: w.shortfall > 0 ? { v: w.shortfall, label: `부족분 ${int(w.shortfall)}` } : null, valueText: (r) => `+${int(r.t.lineGain)}${r.t.coverShort !== null ? ` · 부족분의 ${Math.round(r.t.coverShort * 100)} %` : ''}` }) : '<p class="muted">계산할 원인이 없습니다.</p>'}
+    <div class="reasons">${w.top.map((t, i) => `<div class="reason"><span class="rank hot">${i + 1}</span><div style="flex:1"><strong>${esc(t.title)}</strong> · 풀면 라인 <strong>+${int(t.lineGain)} ${esc(c.unit)}/월</strong>${t.limitedBy ? ` <span class="muted">(병목 단계만은 +${int(t.stepGain)} · ${esc(t.limitedBy)}에서 막힘)</span>` : ''}<div class="muted">${esc(t.detail)}</div>
+      <div class="head" style="gap:6px;margin-top:4px">${nextBtn(t)}${agendaBtn({ src: '회의 자료', title: `${label} ${w.bottleneck}: ${t.title}`, detail: `풀면 라인 +${int(t.lineGain)} ${c.unit}/월 · ${t.detail}`, owner: owner(t) })}</div></div></div>`).join('')}</div>
+    <ul class="facts">
+      ${w.needCtS ? `<li>수요를 맞추려면 병목 CT ${f1(w.ctS)} → <strong>${f1(w.needCtS)} s/${esc(c.unit)}</strong>${w.needCtS < w.ctS ? ` (−${f1(w.ctS - w.needCtS)} s, 가동률·재작업 그대로일 때)` : ' (지금도 충분)'}</li>` : ''}
+      ${w.next ? `<li>병목을 풀어도 다음 병목 <strong>${esc(w.next.name)}</strong>이 ${int(w.next.capacity)} ${esc(c.unit)}/월에서 막힘(지금보다 +${int(w.next.headroom)}${w.next.capacity < w.demand ? ` · 수요 대비 여전히 ${int(w.demand - w.next.capacity)} 부족 → 함께 개선 필요` : ''})</li>` : ''}
+      ${state.loss.res ? '' : '<li class="muted">④ 손실 발굴에서 로그를 분석하면 고장 알람·손실 원인도 순위에 들어갑니다.</li>'}
+    </ul></div>`;
+}
+function stepper(it) {
+  const st = stagesOf(it);
+  const hist = (it.history || []).map((h) => `${h.date} ${h.label || st[h.stage] || ''}`).join('\n');
+  return `<div class="stepper" title="${esc(hist || '이력 없음')}">${st.map((s, i) => `<span class="${i < it.stage ? 'done' : i === it.stage ? 'cur' : ''}">${esc(s)}</span>`).join('')}</div>`;
 }
 function renderReport() {
   const A = state.agenda;
-  const facts = reportFacts();
-  const groups = groupByOwner(A);
-  const sel = (k, opts, v, id) => `<select data-ag="${k}" data-id="${esc(id)}">${opts.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
-  const cnt = AGENDA_OWNERS.map((o) => ({ label: o, segs: AG_STATUS.map((s, i) => ({ v: A.filter((x) => x.owner === o && x.status === s).length, color: ['#94a3b8', '#3b82f6', '#22c55e', '#f59e0b'][i], name: s })) })).filter((x) => x.segs.some((s) => s.v));
+  const td = today();
+  const whys = []; const errs = [];
+  for (const c of CELLS) { try { whys.push(cellWhy(c)); } catch (e) { errs.push(`${c.name}: ${e.message}`); } }
+  const worst = whys.filter((w) => w.demand > 0).reduce((a, w) => (!a || w.capacity / w.demand < a.capacity / a.demand ? w : a), null);
+  const selW = whys.find((w) => w.cell.id === state.repCell) || worst;
+  const sorted = [...A].sort((x, y) => (isDone(x) - isDone(y)) || ((daysLeft(x, td) ?? 1e9) - (daysLeft(y, td) ?? 1e9)));
+  const overdue = A.filter((x) => !isDone(x) && (daysLeft(x, td) ?? 1) < 0).length;
+  const done = A.filter(isDone).length;
+  const avg = A.length ? A.reduce((a, x) => a + progressOf(x), 0) / A.length : 0;
+  const ownerRows = AGENDA_OWNERS.map((o) => { const its = A.filter((x) => x.owner === o); return its.length ? { label: `${o} (${its.length}건)`, segs: [{ v: (its.reduce((a, x) => a + progressOf(x), 0) / its.length) * 100, color: '#2563eb', name: '평균 진척' }] } : null; }).filter(Boolean);
+  const ddays = (it) => { const d = daysLeft(it, td); if (isDone(it)) return '<span class="dd ok">종료</span>'; if (d === null) return '<span class="dd">기한 미정</span>'; return `<span class="dd ${d < 0 ? 'bad' : d <= 7 ? 'warn' : ''}">${d < 0 ? `${-d}일 지남` : d === 0 ? '오늘' : `D-${d}`}</span>`; };
   $main.innerHTML = `
   ${header('⑥ 회의 자료 · 누가 무엇을 언제까지', capaSeg())}
   ${conclusionBar()}
   ${storyBar('report')}
   <section class="card" aria-label="요약 자료">
-    <div class="head"><h2>요약 자료 · ${esc(today())}</h2><span class="muted">각 화면의 '＋ 회의 안건'으로 담은 내용 + 지금 상황 · 이 브라우저에만 저장</span>
-      <div class="controls no-print"><button type="button" class="btn" id="agPrint">인쇄 · PDF 저장</button><button type="button" class="btn ghost" id="agCopy">회의록 글 복사</button><button type="button" class="btn ghost" id="agCsv">CSV 내려받기</button><button type="button" class="btn ghost" id="agAuto">주요 발견 자동으로 담기</button></div></div>
-    <h3 class="sub">지금 상황</h3>
-    <ul class="facts">${facts.map((f) => `<li>${esc(f)}</li>`).join('') || '<li class="muted">계산할 수 있는 셀이 없습니다.</li>'}</ul>
-    ${state.loss.res ? '' : '<p class="muted no-print" style="margin:0">손실 요약은 ④ 손실 발굴에서 로그를 분석하면 들어갑니다.</p>'}
-    <h3 class="sub">안건 ${A.length}건 · 담당 조직별</h3>
-    ${cnt.length ? `${hbars(cnt, { unit: '건', labelW: 90, width: 1000, valueText: (_, t) => `${t}건` })}${legend(AG_STATUS.map((s, i) => [s, ['#94a3b8', '#3b82f6', '#22c55e', '#f59e0b'][i]]))}` : '<p class="muted" style="margin:0">아직 담은 안건이 없습니다. 각 화면의 <strong>＋ 회의 안건</strong> 버튼을 누르거나 <strong>주요 발견 자동으로 담기</strong>를 누르세요.</p>'}
-    ${groups.map((g) => `<div class="aggroup"><h3 class="sub">${esc(g.owner)} · ${g.items.length}건</h3>
-      <div class="scroll"><table><thead><tr><th>안건</th><th>내용</th><th>출처 화면</th><th>담당 조직</th><th>기한</th><th>상태</th><th class="no-print"></th></tr></thead><tbody>
-      ${g.items.map((it) => `<tr><td><strong>${esc(it.title)}</strong>${it.effect ? `<div class="muted">확인 지표: ${esc(it.effect)}</div>` : ''}</td><td>${esc(it.detail)}</td><td>${esc(it.src)}</td>
-        <td>${sel('owner', AGENDA_OWNERS, it.owner, it.id)}</td><td><input type="date" data-ag="due" data-id="${esc(it.id)}" value="${esc(it.due)}"></td><td>${sel('status', AG_STATUS, it.status, it.id)}</td>
-        <td class="no-print"><button type="button" class="btn ghost sm" data-agdel="${esc(it.id)}" aria-label="${esc(it.title)} 삭제">삭제</button></td></tr>`).join('')}
-      </tbody></table></div></div>`).join('')}
-    ${A.length ? '<div class="head no-print"><button type="button" class="btn ghost" id="agClear">안건 전부 지우기</button></div>' : ''}
+    <div class="head"><h2>요약 자료 · ${esc(td)}</h2><span class="muted">합성 데이터 · 막대에 마우스를 올리면 원인 TOP 3, 누르면 아래에 자세히</span>
+      <div class="controls no-print"><button type="button" class="btn" id="agPrint">인쇄 · PDF 저장</button><button type="button" class="btn ghost" id="agCopy">회의록 글 복사</button><button type="button" class="btn ghost" id="agCsv">CSV 내려받기</button></div></div>
+    <div class="kpis">
+      ${kpi('수요 못 맞추는 셀', `${whys.filter((w) => w.shortfall > 0).length} / ${whys.length}곳`, worst ? `가장 빠듯한 곳: ${esc(worst.cell.name.split('·')[0].trim())} ${Math.round((worst.capacity / Math.max(1, worst.demand)) * 100)} %` : '', whys.some((w) => w.shortfall > 0))}
+      ${kpi('안건 진척 [%]', A.length ? `${Math.round(avg * 100)} %` : '–', `${A.length}건 중 종료 ${done}건`)}
+      ${kpi('기한 지난 안건', `${overdue}건`, overdue ? '아래 목록 맨 위에 빨간색' : '없음', overdue > 0)}
+    </div>
+    <h3 class="sub">셀별 CAPA ÷ 수요 [%]</h3>
+    ${whys.length ? cellBars(whys, selW?.cell.id) : ''}
+    ${errs.length ? `<ul class="errors">${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+    ${selW ? whyPanel(selW) : ''}
+  </section>
+  <section class="card" aria-label="진척 관리">
+    <div class="head"><h2>안건 진척 관리 · ${A.length}건</h2><span class="muted">대책 종류마다 단계가 다름 · ▶ 다음 단계 / ◀ 되돌리기 · 단계에 마우스를 올리면 이력</span>
+      <div class="controls no-print"><button type="button" class="btn ghost" id="agAuto">주요 발견 자동으로 담기</button>${A.length ? '<button type="button" class="btn ghost" id="agClear">안건 전부 지우기</button>' : ''}</div></div>
+    ${ownerRows.length ? `<strong class="sub">담당 조직별 평균 진척 [%]</strong>${hbars(ownerRows, { unit: '%', max: 100, labelW: 130, width: 1000, valueText: (_, v) => `${Math.round(v)} %` })}` : '<p class="muted" style="margin:0">아직 담은 안건이 없습니다. 위 원인의 <strong>＋ 회의 안건</strong>이나 <strong>주요 발견 자동으로 담기</strong>를 누르세요.</p>'}
+    <div class="agitems">${sorted.map((it) => `<div class="agitem ${!isDone(it) && (daysLeft(it, td) ?? 1) < 0 ? 'late' : ''} ${it.status === '보류' ? 'hold' : ''}">
+      <div class="head" style="gap:8px"><strong style="flex:1;min-width:240px">${esc(it.title)}</strong>${ddays(it)}<span class="pct">${Math.round(progressOf(it) * 100)} %</span></div>
+      <div class="muted" style="font-size:12px">${esc(it.detail)}${it.effect ? ` · 확인 지표: ${esc(it.effect)}` : ''} · 출처: ${esc(it.src)}</div>
+      ${stepper(it)}
+      <div class="print-only">담당: ${esc(it.owner)} · 대책 종류: ${esc((PROCESS[it.type] || PROCESS.review).label)} · 목표 기한: ${esc(it.due || '미정')}${it.status === '보류' ? ' · 보류' : ''}</div>
+      <div class="head no-print" style="gap:8px">
+        <button type="button" class="btn ghost sm" data-agmv="-1" data-id="${esc(it.id)}" ${it.stage ? '' : 'disabled'}>◀</button>
+        <button type="button" class="btn sm" data-agmv="1" data-id="${esc(it.id)}" ${isDone(it) ? 'disabled' : ''}>▶ ${esc(stagesOf(it)[Math.min(it.stage + 1, stagesOf(it).length - 1)])}</button>
+        <label class="f">대책 종류 <select data-ag="type" data-id="${esc(it.id)}">${Object.entries(PROCESS).map(([k, v]) => `<option value="${k}" ${k === it.type ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
+        <label class="f">담당 <select data-ag="owner" data-id="${esc(it.id)}">${AGENDA_OWNERS.map((o) => `<option ${o === it.owner ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
+        <label class="f">목표 기한 <input type="date" data-ag="due" data-id="${esc(it.id)}" value="${esc(it.due)}"></label>
+        <label class="f"><input type="checkbox" data-ag="hold" data-id="${esc(it.id)}" ${it.status === '보류' ? 'checked' : ''}> 보류</label>
+        <button type="button" class="btn ghost sm" data-agdel="${esc(it.id)}" aria-label="${esc(it.title)} 삭제">삭제</button>
+      </div></div>`).join('')}</div>
     <textarea id="agText" class="mono no-print" rows="10" readonly hidden aria-label="회의록 글"></textarea>
-    <p class="muted" style="margin:0">합성 데이터 기반 데모입니다. 실제 회의 자료로 쓰려면 실제 라인 데이터로 다시 계산해야 합니다.</p>
+    <p class="muted" style="margin:0">안건은 이 브라우저에만 저장됩니다 · 팀 공유는 CSV·회의록 글로 · 합성 데이터 기반 데모</p>
   </section>
   ${nextStep('report')}`;
   const save = () => { saveAgenda(); render(); };
+  const upd = (id, f) => { state.agenda = state.agenda.map((x) => (x.id === id ? f(x) : x)); save(); };
+  $main.querySelectorAll('[data-repcell]').forEach((g) => {
+    const go = () => { state.repCell = g.dataset.repcell; try { history.replaceState(null, '', `#report=${state.repCell}`); } catch { /* 주소 못 바꿔도 화면은 유지 */ } render(); $main.querySelector('#why')?.scrollIntoView({ block: 'nearest' }); };
+    g.addEventListener('click', go);
+    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  });
+  $main.querySelector('#whyLink')?.addEventListener('click', async (e) => {
+    const url = `${location.origin}${location.pathname}#report=${selW.cell.id}`;
+    try { await navigator.clipboard.writeText(url); e.target.textContent = '링크 복사됨'; } catch { e.target.textContent = url; }
+  });
+  $main.querySelectorAll('[data-agmv]').forEach((b) => b.addEventListener('click', () => upd(b.dataset.id, (x) => moveStage(x, Number(b.dataset.agmv), td))));
   $main.querySelectorAll('[data-ag]').forEach((el) => el.addEventListener('change', () => {
-    const it = state.agenda.find((x) => x.id === el.dataset.id); if (!it) return;
     const k = el.dataset.ag; const v = el.value;
-    if (k === 'owner' && AGENDA_OWNERS.includes(v)) it.owner = v;
-    if (k === 'status' && AG_STATUS.includes(v)) it.status = v;
-    if (k === 'due') it.due = /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
-    save();
+    upd(el.dataset.id, (x) => {
+      if (k === 'owner' && AGENDA_OWNERS.includes(v)) return { ...x, owner: v };
+      if (k === 'type' && PROCESS[v]) return changeType(x, v, td);
+      if (k === 'due') return { ...x, due: /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '' };
+      if (k === 'hold') return { ...x, status: el.checked ? '보류' : '진행' };
+      return x;
+    });
   }));
   $main.querySelectorAll('[data-agdel]').forEach((b) => b.addEventListener('click', () => { state.agenda = state.agenda.filter((x) => x.id !== b.dataset.agdel); save(); }));
   $main.querySelector('#agClear')?.addEventListener('click', () => { state.agenda = []; save(); });
   $main.querySelector('#agPrint').addEventListener('click', () => window.print());
-  const text = () => agendaText(state.agenda, { title: 'CAPA 개선 회의', date: today(), facts });
+  const facts = whys.map((w) => whyText(w).replace(/\n/g, ' / '));
   $main.querySelector('#agCopy').addEventListener('click', async (e) => {
-    const t = text(); const ta = $main.querySelector('#agText'); ta.value = t; ta.hidden = false;
+    const t = agendaText(state.agenda, { title: 'CAPA 개선 회의', date: td, facts }); const ta = $main.querySelector('#agText'); ta.value = t; ta.hidden = false;
     try { await navigator.clipboard.writeText(t); e.target.textContent = '복사됨'; } catch { ta.select(); e.target.textContent = '아래 글을 복사하세요'; }
   });
   $main.querySelector('#agCsv').addEventListener('click', () => {
     const blob = new Blob([`\ufeff${agendaCsv(state.agenda)}`], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `회의안건_${today()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `회의안건_${td}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   $main.querySelector('#agAuto').addEventListener('click', () => {
-    const add = (x) => { try { state.agenda = addItem(state.agenda, makeItem(x, today())); } catch { /* 빈 항목 무시 */ } };
-    for (const c of CELLS) {
-      try { const r = lineCapacity(state.cellSteps[c.id], state.hours, state.cellDemand[c.id]); if (r.shortfall > 0) add({ src: '라인 CAPA', title: `${c.name.split('·')[0].trim()} 병목 ${r.bottleneck} CAPA 부족`, detail: `월 CAPA ${int(r.capacity)} ${c.unit}/월 · 수요 대비 −${int(r.shortfall)}`, owner: '생산기술' }); } catch { /* 건너뜀 */ }
+    const add = (x) => { try { state.agenda = addItem(state.agenda, makeItem(x, td)); } catch { /* 빈 항목 무시 */ } };
+    for (const w of whys) {
+      if (w.shortfall <= 0) continue;
+      const label = w.cell.name.split('·')[0].trim();
+      for (const t of w.top) add({ src: '회의 자료', title: `${label} ${w.bottleneck}: ${t.title}`, detail: `풀면 라인 +${int(t.lineGain)} ${w.cell.unit}/월 · ${t.detail}`, owner: t.key === 'inner' ? '공정기술' : t.key === 'rework' ? '품질' : t.key === 'alarm' ? '설비팀' : '생산기술' });
     }
-    const r = state.loss.res;
-    if (r && r.equipment?.length) {
-      const mf = state.hours / r.logHours;
-      const owners = groupOwners(r.owners.buckets, state.loss.ownerOf);
-      add({ src: '손실 발굴', title: `가장 큰 손실 담당: ${owners[0].owner}`, detail: `${f1(owners[0].h * mf)} h/월`, owner: AGENDA_OWNERS.includes(owners[0].owner) ? owners[0].owner : '생산기술' });
-      const days = Math.max(1, Math.ceil((r.logHours * 3600 + (r.offsetS || 0)) / 86400));
-      const S = stopSummary(r.stops, { fromDay: 0, toDay: days - 1, offsetS: r.offsetS || 0 });
-      if (S.byAlarm[0]) add({ src: '손실 발굴', title: `${S.byAlarm[0].eq} ${S.byAlarm[0].code} 고장 대책`, detail: `1~${days}일차 ${int(S.byAlarm[0].n)}건 · ${int(S.byAlarm[0].min)} min`, owner: '설비팀' });
-      add({ src: '손실 발굴', title: '고장 호출·이동 시간 줄이기(사람 배치·교육)', detail: `인지+이동 ${f1((r.mttr.peopleMin / 60) * mf)} h/월`, owner: '설비팀' });
-    }
-    saveAgenda(); state.flash = r ? '주요 발견을 담았습니다' : '라인 CAPA 발견을 담았습니다 · 손실 발견은 ④ 손실 발굴에서 로그 분석 후 다시 누르세요';
+    saveAgenda(); state.flash = state.loss.res ? '수요 못 맞추는 셀의 원인 TOP 3를 담았습니다' : '원인 TOP 3를 담았습니다 · ④ 손실 발굴에서 로그를 분석하면 고장 원인도 들어갑니다';
     render();
   });
   bindCapaSeg();
@@ -1628,4 +1712,6 @@ function render() {
   $tip.hidden = true;
   renderCapa();
 }
+// 공유 링크: #report=L3 → ⑥ 회의 자료의 그 셀 원인 요약을 바로 연다
+(() => { const m = /^#report=([A-Za-z0-9_-]+)$/.exec(location.hash || ''); if (m && CELLS.some((c) => c.id === m[1])) { state.capaView = 'report'; state.repCell = m[1]; } })();
 render();
