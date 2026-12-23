@@ -204,3 +204,25 @@ export function timerCtEffect(timers, machines, models) {
     return { eq, model, before, safe, all, items: mine.length, mismatch };
   }).filter(Boolean);
 }
+
+// 타이머 하나씩만 줄였을 때의 설비 CT 감소[s/개] — 어느 타이머부터 줄일지 정하는 기준(병목 유닛·임계 경로 밖이면 0)
+export function timerItemEffects(timers, machines, models) {
+  const out = [];
+  for (const { eq, model } of machines) {
+    const m = models.find((x) => x.id === model);
+    if (!m || m.kind !== 'sequence') continue;
+    const steps = modelSteps(models, model);
+    const opt = { pipeline: modelPipeline(models, m) };
+    const before = analyzeSequence(steps, {}, opt).ctS;
+    for (const t of timers.filter((x) => x.eq === eq)) {
+      const st = steps.find((s) => s.step === t.step);
+      const match = st && Math.abs(t.setpointS - st.timeS) <= 1e-6 * Math.max(1, t.setpointS);
+      const gain = match && t.reduceS > 0 ? before - analyzeSequence(steps, { [t.step]: Math.max(1e-6, st.timeS - t.reduceS) }, opt).ctS : 0;
+      out.push({ ...t, ctBefore: before, ctGainS: Math.max(0, gain), match: Boolean(match) });
+    }
+  }
+  // 동작 Sequence가 없는 설비의 타이머도 빠뜨리지 않고 'CT 계산 불가'로 보여 준다
+  const seen = new Set(out.map((t) => `${t.eq}|${t.step}`));
+  for (const t of timers) if (!seen.has(`${t.eq}|${t.step}`)) out.push({ ...t, ctBefore: null, ctGainS: 0, match: false });
+  return out;
+}

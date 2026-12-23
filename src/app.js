@@ -5,9 +5,10 @@ import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
-import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect } from './layout.js';
-import { LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
-import { hbars, beforeAfter, histogram, heatmap, stateBands, hourStrip, dumbbell, legend, BAND_COLOR, BAND_LABEL } from './charts.js';
+import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
+import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
+import { runShare, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
+import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, TL_COLOR, TL_LABEL } from './charts.js';
 
 const KB_KEY = 'lcs.kb.v1'; // state 초기화(loadKb)보다 먼저 선언해야 한다
 const DT_LINE_STEP = '① 솔더 인쇄'; // 비가동 예시(인쇄기 작업 지침)를 연결하는 라인 단계
@@ -68,7 +69,7 @@ function equipList() {
 
 const state = {
   capaView: 'layout', // layout | line | seq | down | loss
-  loss: { res: null, busy: false, err: '', csv: '', timerCsv: '', name: '예시 로그 7일(합성)', thresholdS: null, day: 0, eq: 'AOI 검사기', ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])) },
+  loss: { res: null, busy: false, err: '', csv: '', timerCsv: '', name: '예시 로그 7일(합성)', thresholdS: null, day: 0, range: 'day', eq: 'AOI 검사기', ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])) },
   hours: HOURS,
   cellSel: 'L3',
   cellSteps: Object.fromEntries(CELLS.map((c) => [c.id, defaultCellSteps(c.id)])),
@@ -85,7 +86,7 @@ const state = {
   invRes: null, // { key, res }
   simBusy: '', // 'line' | 'sweep' | 'invest' | 'scen' | 'swap'
   simErr: '',
-  seqPipeline: false,
+  seqPipeline: false, seqOpen: false, simInOpen: false, autoText: '', autoTargets: [],
   scenRes: null,
   wfStep: '',
   reflectCheck: null,
@@ -360,6 +361,7 @@ function renderCapa() {
   $main.querySelector('#demand').addEventListener('change', (e) => { state.demand = Number(e.target.value); render(); });
   $main.querySelector('#reset').addEventListener('click', () => { for (const x of state.steps) delete state.dtApplied[x.name]; state.steps = defaultCellSteps(state.cellSel, state.selection); state.hours = HOURS; state.demand = curCell().demand; render(); });
   bindCapaSeg();
+  $main.querySelector('#simIn')?.addEventListener('toggle', (e) => { state.simInOpen = e.target.open; });
 }
 
 // ---------- C-①+. 라인 동적 시뮬레이션 · 투자 비교 ----------
@@ -462,8 +464,9 @@ function simSection(staticRes) {
   return `
   <section class="card" aria-label="동적 시뮬레이션 입력">
     <div class="head"><h2>동적 시뮬레이션 · 정적 CAPA가 놓치는 것</h2><span class="muted">위 입력(설비 대수·사이클타임·가동률·재작업률)에 아래 4가지를 더해 이산사건 시뮬레이션 · 합성 가정값</span></div>
+    <details class="more" id="simIn" ${state.simInOpen ? 'open' : ''}><summary>시뮬레이션 입력 펼치기 · 변동·고장·계획 정지·버퍼·배치 (기본값 그대로 실행해도 됩니다)</summary>
     <p class="muted" style="margin:0;line-height:1.6">가동률(위 입력) = 계획 정지(PM·교체, 정해진 간격으로 설비끼리 엇갈려 멈춤) + 계획 외 정지(고장) · ① 솔더 인쇄의 계획 정지는 '비가동 분석' 예시(인쇄기 작업 지침)에서 연결 · 이상 CT = 설계상 가능한 사이클타임(성능 손실 계산용, 기본 = 사이클타임) · 사이클타임은 감마 분포(평균 = 사이클타임 × 배치 크기, 변동계수 CV) · 고장은 MTBF·MTTR 지수 분포(MTBF = MTTR × 가동률 ÷ (1 − 가동률)) · 다음 단계 버퍼가 차면 부품을 든 채 배출 대기 · 배치 크기만큼 모여야 가공 · 재작업은 같은 단계에서 한 번 더 · 측정 시간 = 월 가동 시간 ${int(state.hours)} h</p>
-    ${inputs}
+    ${inputs}</details>
     <div class="head">
       <label class="f">예열 [h] <input type="number" class="cap-in" id="simWarm" min="0" step="12" value="${state.sim.warmupHours}"></label>
       <label class="f">반복 [회] <input type="number" class="cap-in" id="simReps" min="2" max="30" step="1" value="${state.sim.reps}"></label>
@@ -778,10 +781,48 @@ function designSection(eq) {
     ${dc.items.length ? `<div class="scroll"><table><thead><tr><th>동작</th><th>유닛 / 자원</th><th>분류</th><th>시간 [s]</th><th>없앴을 때 CT 감소 [s/개]</th><th>없앴을 때 1개 처리 시간 감소 [s]</th><th>검토</th></tr></thead><tbody>
       ${dc.items.map((it) => `<tr class="${it.ctGainS > 1e-6 ? 'warn' : ''}"><td><strong>${esc(it.step)} ${esc(it.action)}</strong></td><td>${esc(it.station)} / ${esc(it.resource)}</td><td>${it.kind === 'manual' ? '<span class="tag manual">✋ 수작업</span>' : '<span class="tag dwell">고정 대기</span>'}</td><td>${sec(it.timeS)}</td><td class="${it.ctGainS > 1e-6 ? 'bad' : 'muted'}">${it.ctGainS > 1e-6 ? sec(it.ctGainS) : '0 (CT 영향 없음)'}</td><td>${sec(it.leadGainS)}</td><td>${esc(it.advice)}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted" style="margin:0">고정 대기·수작업으로 분류된 동작이 없습니다(type·mode 열을 채우면 점검합니다).</p>'}
-    <div class="scroll"><table><thead><tr><th>동작 분류</th><th>동작 수 [개]</th><th>시간 합 [s]</th><th>그중 임계 경로 [s]</th><th>1개 처리 시간 대비 [%]</th></tr></thead><tbody>
+    <h3 class="sub">동작 분류별 시간 [s] · 진한 색 = 임계 경로(1개 처리 시간을 정함)</h3>
+    ${hbars(types.map(([k, v]) => ({ label: k, segs: [{ v: v.criticalS, color: k === '수작업' ? '#b45309' : k === '고정 대기' ? '#64748b' : '#1e5a7a', name: '임계 경로' }, { v: Math.max(0, v.totalS - v.criticalS), color: '#cbd5e1', name: '임계 경로 밖' }] })), { unit: 's', labelW: 90, width: 1000 })}
+    <details class="more"><summary>표로 보기</summary><div class="scroll"><table><thead><tr><th>동작 분류</th><th>동작 수 [개]</th><th>시간 합 [s]</th><th>그중 임계 경로 [s]</th><th>1개 처리 시간 대비 [%]</th></tr></thead><tbody>
       ${types.map(([k, v]) => `<tr><td>${k === '수작업' ? '<span class="tag manual">✋ 수작업</span>' : k === '고정 대기' ? '<span class="tag dwell">고정 대기</span>' : esc(k)}</td><td>${v.count}</td><td>${sec(v.totalS)}</td><td>${sec(v.criticalS)}</td><td>${pct(v.criticalS / an.makespanS, 0)}</td></tr>`).join('')}
-    </tbody></table></div>
+    </tbody></table></div></details>
   </section>`;
+}
+
+// ---------- 수작업 → 자동화 제안 ----------
+function automateSection(eq) {
+  const manual = eq.steps.filter((st) => st.mode === '수작업');
+  const free = state.autoText || '';
+  const targets = [...manual.map((st) => ({ action: st.action, timeS: st.timeS, src: `${st.unit} · 이 설비 수작업` })), ...(free.trim() ? [{ action: free.trim(), timeS: null, src: '직접 입력' }] : [])];
+  const card = (t, i) => {
+    const list = suggestAutomation(t.action);
+    return `<div class="cause"><span class="rank ${list.length ? 'hot' : ''}">✋</span><div style="flex:1">
+      <div class="head" style="gap:8px"><strong style="font-size:14px">${esc(t.action)}${t.timeS !== null ? ` · ${sec(t.timeS)} s` : ''}</strong><span class="muted">${esc(t.src)}</span>
+        <button type="button" class="btn ghost" data-aprompt="${i}">AI 질문 복사</button></div>
+      ${list.length ? list.map((p) => `<div style="margin-top:6px"><strong>${esc(p.title)}</strong> <span class="muted">비용 ${esc(p.cost)} · 효과: ${esc(p.effect)}</span>
+        <ul style="margin:4px 0 2px 18px;padding:0">${p.ideas.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+        <div class="bad" style="font-size:12px">주의: ${esc(p.caution)}</div>
+        <div class="muted" style="font-size:12px">찾아보기: ${searchLinks(p, t.action).map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(n)}</a>`).join(' · ')}</div></div>`).join('')
+      : '<div class="muted">맞는 규칙이 없습니다. 동작을 "체결·정렬·확인·기록·닦기·교체·계량·운반·조정" 같은 말로 적거나 AI 질문 복사를 쓰세요.</div>'}
+    </div></div>`;
+  };
+  state.autoTargets = targets;
+  return `<section class="card" aria-label="수작업 자동화 제안">
+    <div class="head"><h2>수작업 → 자동화·보조 도구 제안</h2><span class="muted">동작 이름의 낱말로 찾는 규칙 기반 제안 · 비용 등급 하 &lt; 100만원 · 중 &lt; 1,000만원(대략) · 링크는 누를 때만 새 탭으로 열림 · 외부 AI 호출 없음</span></div>
+    <div class="head"><label class="f" style="flex:1">다른 수작업 입력 <input type="text" id="autoText" maxlength="120" style="width:100%" value="${esc(free)}" placeholder="예: 커버 볼트 8개 체결, 트레이 손으로 운반"></label></div>
+    ${targets.length ? targets.map(card).join('') : '<p class="muted" style="margin:0">이 설비에는 ✋ 수작업 동작이 없습니다. 위 칸에 현장 수작업을 적어 보세요.</p>'}
+    <textarea id="autoPromptBox" class="mono" rows="5" readonly hidden aria-label="자동화 AI 질문"></textarea>
+  </section>`;
+}
+function bindAutomate() {
+  const box = $main.querySelector('#autoText');
+  if (box) box.addEventListener('change', (e) => { state.autoText = e.target.value; render(); });
+  $main.querySelectorAll('[data-aprompt]').forEach((b) => b.addEventListener('click', async () => {
+    const t = state.autoTargets[Number(b.dataset.aprompt)];
+    const txt = automationPrompt(t.action, t.timeS === null ? '?' : sec(t.timeS), suggestAutomation(t.action));
+    const ta = $main.querySelector('#autoPromptBox'); ta.value = txt; ta.hidden = false;
+    try { await navigator.clipboard.writeText(txt); b.textContent = '복사됨'; } catch { ta.select(); b.textContent = '아래 글을 복사하세요'; }
+  }));
 }
 
 // ---------- C-③. 비가동 분석 ----------
@@ -831,9 +872,12 @@ function renderDown() {
   </section>`).join('')}
   <section class="card" aria-label="정지 시간 단축 요약">
     <div class="head"><h2>정지 시간 단축 · 외부 작업 전환(SMED)과 Auto kit</h2><span class="muted">Auto kit 적용 후 남는 비율·투자비·손실 단가는 가정값</span></div>
-    <div class="scroll"><table><thead><tr><th>지침</th><th>횟수 [회/월]</th><th>현재 정지 [min/회]</th><th>외부 작업 전환 후 [min/회]</th><th>Auto kit 후 [min/회]</th><th>수행 강화 증가 [min/회]</th><th>개선 후 [min/회]</th><th>월 절감 [h/월]</th></tr></thead><tbody>
+    ${hbars(a.groups.map((g) => ({ label: g.instruction.length > 12 ? `${g.instruction.slice(0, 11)}…` : g.instruction, g, segs: [{ v: Math.max(0, g.afterAutoMin - g.enforceAddMin), color: '#1d4ed8', name: '개선 후 남는 정지' }, { v: Math.max(0, g.enforceAddMin), color: '#dc2626', name: '수행 강화로 늘어나는 시간' }, { v: Math.max(0, g.internalEffMin - g.afterSmedMin), color: '#c4b5fd', name: '외부 작업 전환으로 절감' }, { v: Math.max(0, g.autoSaveMin), color: '#86efac', name: 'Auto kit으로 절감' }] })), { unit: 'min/회', labelW: 150, width: 1000, max: 1.5 * Math.max(1e-9, ...a.groups.map((g) => g.internalEffMin + g.enforceAddMin)), valueText: (r) => `지금 ${f1(r.g.internalEffMin)} → 개선 후 ${f1(r.g.afterAutoMin)} min/회` })}
+    ${legend([['개선 후 남는 정지', '#1d4ed8'], ['수행 강화로 늘어나는 시간(생략된 작업 복원)', '#dc2626'], ['외부 작업 전환(SMED)으로 절감', '#c4b5fd'], ['Auto kit으로 절감', '#86efac']])}
+    <p class="muted" style="margin:0">진한 색(파랑+빨강) = 개선 후 정지 · 연한 색 = 줄어드는 시간 · 월 절감 합 ${f1(a.groups.reduce((x, g) => x + g.monthlyH - g.afterH, 0))} h/월</p>
+    <details class="more"><summary>표로 보기</summary><div class="scroll"><table><thead><tr><th>지침</th><th>횟수 [회/월]</th><th>현재 정지 [min/회]</th><th>외부 작업 전환 후 [min/회]</th><th>Auto kit 후 [min/회]</th><th>수행 강화 증가 [min/회]</th><th>개선 후 [min/회]</th><th>월 절감 [h/월]</th></tr></thead><tbody>
       ${a.groups.map((g) => `<tr><td><strong>${esc(g.instruction)}</strong></td><td>${f1(g.freq)}</td><td>${f1(g.internalEffMin)}</td><td>${f1(g.afterSmedMin)}</td><td>${f1(g.afterSmedMin - g.autoSaveMin)}</td><td>${g.enforceAddMin > 0 ? `+${f1(g.enforceAddMin)}` : '0'}</td><td><strong>${f1(g.afterAutoMin)}</strong></td><td>${f1(g.monthlyH - g.afterH)}</td></tr>`).join('')}
-    </tbody></table></div>
+    </tbody></table></div></details>
     <div class="head">
       <label class="f">Auto kit 후 남는 시간 [%] <input type="number" class="cap-in" data-dt="autoRemainPct" min="0" max="100" step="5" value="${d.autoRemainPct}"></label>
       <label class="f">시간당 정지 손실 [원/h] <input type="number" class="cap-in" data-dt="lossWonPerHour" min="1" step="100000" value="${d.lossWonPerHour}"></label>
@@ -964,27 +1008,29 @@ function renderSeq() {
       <label class="f">업체명(외부 조치 시) <input type="text" data-au="vendor" maxlength="60" value="${esc(state.audit.vendor)}" placeholder="사내 조치면 비움"></label>
       <label class="f">작업 시간 [h] <input type="number" class="cap-in" data-au="workHours" min="0.1" step="0.5" value="${esc(String(state.audit.workHours))}"></label>
     </div>
+    <details class="more" id="seqTbl" ${state.seqOpen || Object.keys(edits).length ? 'open' : ''}><summary>동작별 표 펼치기 · 개선 후 시간·조치 내용 입력 (${eq.steps.length}개 동작)</summary>
     <div class="scroll"><table><thead><tr><th>유닛</th><th>자원</th><th>step</th><th>선행 동작</th><th>동작</th><th>분류</th><th>설계값 [s]</th><th>개선 후 [s]</th><th style="min-width:260px">조치 내용</th><th>시작 ~ 끝 [s]</th><th>자원 부하 [s/개]</th><th>자원 부하율 [%]</th><th>상태</th></tr></thead><tbody>
     ${eq.steps.map((st, si) => { const u = unitStatus.get(resOf(st)); const e = edits[st.step] || {}; const sc = an.schedule[si]; return `<tr class="${u.status === 'ok' ? '' : 'warn'}"><td>${esc(st.unit)}</td><td>${esc(resOf(st))}${u.qty > 1 ? ` × ${u.qty}` : ''}</td><td class="mono">${esc(st.step)}</td><td class="mono">${st.after ? esc(st.after.join(', ')) || '–' : si ? esc(eq.steps[si - 1].step) : '–'}</td><td><strong>${esc(st.action)}</strong></td><td>${st.mode === '수작업' ? '<span class="tag manual">✋ 수작업</span>' : st.type === '고정 대기' ? '<span class="tag dwell">고정 대기</span>' : esc(st.type || '–')}</td><td>${sec(st.timeS)}</td>
       <td><input type="number" class="cap-in" min="0.1" step="0.1" data-after="${esc(st.step)}" value="${Number.isFinite(e.afterS) ? e.afterS : ''}" aria-label="${esc(st.action)} 개선 후 시간 [s]"></td>
       <td><input type="text" style="width:100%" maxlength="500" data-note="${esc(st.step)}" value="${esc(e.note || '')}" placeholder="예: 대기 시간 센서 확인 방식으로 변경" aria-label="${esc(st.action)} 조치 내용"></td>
       <td class="${sc.critical ? 'bad' : ''}">${sc.start.toFixed(2)} ~ ${sc.end.toFixed(2)}${sc.waitS > 0 ? ` <span class="muted">(대기 ${sc.waitS.toFixed(2)})</span>` : ''}</td><td>${sec(u.loadS)}</td><td>${pct(u.load, 0)}</td><td class="${u.status === 'ok' ? '' : 'bad'}">${STATUS[u.status]}</td></tr>`; }).join('')}
-    </tbody></table></div>
+    </tbody></table></div></details>
     <div class="head"><label class="f">라인 CAPA 단계 <select id="lineStep">${lineSteps.map((n) => `<option ${n === (state.reflectStep || defaultReflect(eq)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
       <button type="button" class="btn ghost" id="toLine">이 설비 CT를 라인 사이클타임으로 반영 →</button>
       <span class="muted">${sec(an.ctS)} s/개 ÷ 60 [s/min] = ${(an.ctS / 60).toFixed(3)} min/개·대 (설비 1대 기준)</span></div>
     ${(() => { const target = state.steps.find((x) => x.name === (state.reflectStep || defaultReflect(eq))); if (!target) return ''; const ratio = an.ctS / 60 / target.ctMin; const far = ratio < 0.5 || ratio > 2; return `<div class="${far ? 'errors' : 'okbox'}" style="list-style:none" role="status">현재 ${esc(target.name)} ${target.ctMin.toFixed(3)} min/개·대 → 반영 시 ${(an.ctS / 60).toFixed(3)} min/개·대 (${ratio.toFixed(2)}배)${far ? ' · 차이가 2배를 넘습니다. 같은 설비·같은 제품 기준인지 확인하세요(직접 올린 Sequence는 라인 단계와 제품·단위가 다를 수 있습니다). 그래도 반영하려면 버튼을 한 번 더 누르세요.' : ''}</div>`; })()}
   </section>
   ${designSection(eq)}
+  ${automateSection(eq)}
   <section class="card" aria-label="설계 단계 권고">
     <div class="head"><h2>설계 단계 권고 · 과거 개선 기록 ${int(kb.length)}건 검색 · ${state.seqPipeline ? '병목 자원 기준' : '임계 경로 기준'}</h2>
       <span class="muted">설계값 기준 · 같은 설비의 기록은 제외 · 동작 이름 유사도(동의어 포함)로 찾은 규칙 기반 권고이며 LLM 판단이 아님</span>
       <div class="controls"><button type="button" class="btn ghost" id="copyPrompt">LLM용 질문 복사</button></div></div>
-    ${rec.items.length ? rec.items.map((it) => `<div class="cause"><span class="rank ${it.level === 'info' ? '' : 'hot'}">${it.level === 'need' ? '!' : it.level === 'watch' ? '?' : 'i'}</span><div style="flex:1">
+    ${rec.items.length ? rec.items.map((it, ri) => `${ri === 3 ? `<details class="more"><summary>나머지 권고 ${rec.items.length - 3}건 펼치기</summary>` : ''}<div class="cause"><span class="rank ${it.level === 'info' ? '' : 'hot'}">${it.level === 'need' ? '!' : it.level === 'watch' ? '?' : 'i'}</span><div style="flex:1">
       <div class="head" style="gap:8px"><strong style="font-size:14px">${esc(it.unit)} / ${esc(it.action)} · ${sec(it.timeS)} s</strong><span class="${LEVEL[it.level][1]}">${LEVEL[it.level][0]}</span><span class="muted">유닛 부하율 ${pct(it.unitLoad, 0)} (${STATUS[it.unitStatus]})${it.estS ? ` · 과거 비율 적용 시 ${sec(it.timeS)} → ${sec(it.estS)} s` : ''}</span></div>
       ${it.level === 'watch' ? '<div class="muted">비슷한 과거 기록이 없습니다. 병목 유닛의 가장 긴 동작이므로 설계 검토 때 시간 근거(모터 속도·대기 시간·측정 시간)를 먼저 확인하세요.</div>' : ''}
       ${it.matches.map((m) => `<div class="muted" style="margin-top:4px">· 유사도 ${pct(m.score, 0)} — ${esc(m.r.equipment)} ${esc(m.r.unit)}/${esc(m.r.action)} ${sec(m.r.beforeS)} → ${sec(m.r.afterS)} s (조치 ${esc(m.r.actionDate || m.r.date)}${m.r.owner ? ` · ${esc(m.r.owner)}` : ''}${m.r.vendor ? ` · ${esc(m.r.vendor)}` : ''}): ${esc(m.r.note)}</div>`).join('')}
-    </div></div>`).join('') : '<p class="muted" style="margin:0">권고할 동작이 없습니다.</p>'}
+    </div></div>`).join('') + (rec.items.length > 3 ? '</details>' : '') : '<p class="muted" style="margin:0">권고할 동작이 없습니다.</p>'}
     ${rec.expected ? `<div style="font-size:13px">'개선 필요' 동작에 과거 개선 비율을 적용하면 설비 CT ${sec(rec.analysis.ctS)} → <strong>${sec(rec.expected.ctS)} s/개</strong>, 다음 병목 유닛 <strong>${esc(rec.expected.bottleneck)}</strong> (예상치 · 같은 조치가 이 설비에도 통한다는 가정)</div>` : ''}
     <textarea id="promptBox" class="mono" rows="6" readonly hidden aria-label="LLM용 질문"></textarea>
   </section>
@@ -996,12 +1042,16 @@ function renderSeq() {
       <label class="f">조치 일자 <input type="date" id="kbFrom" value="${esc(state.kbFilter.from)}"> ~ <input type="date" id="kbTo" value="${esc(state.kbFilter.to)}"></label>
       <span class="muted">${int(shown.length)}건 표시</span>
     </div>
-    <div class="scroll"><table><thead><tr><th>조치 일자</th><th>설비</th><th>유닛 / 동작</th><th>개선 전 → 후 [s]</th><th>단축 [%]</th><th>조치 내용</th><th>조치 담당자</th><th>업체</th><th>작업 시간 [h]</th><th>기록일</th></tr></thead><tbody>
+    ${hbars(shown.slice(0, 8).map((r) => ({ label: `${r.action}`.slice(0, 14), r, segs: [{ v: r.afterS, color: '#1e5a7a', name: '개선 후' }, { v: Math.max(0, r.beforeS - r.afterS), color: '#86efac', name: '단축' }] })), { unit: 's', labelW: 150, width: 1000, max: 1.5 * Math.max(1e-9, ...shown.slice(0, 8).map((r) => r.beforeS)), valueText: (x) => `${sec(x.r.beforeS)} → ${sec(x.r.afterS)} s (−${pct(1 - x.r.afterS / x.r.beforeS, 0)})` })}
+    ${legend([['개선 후 [s]', '#1e5a7a'], ['단축한 시간 [s]', '#86efac']])}
+    <details class="more"><summary>기록 표 펼치기 (${int(shown.length)}건)</summary><div class="scroll"><table><thead><tr><th>조치 일자</th><th>설비</th><th>유닛 / 동작</th><th>개선 전 → 후 [s]</th><th>단축 [%]</th><th>조치 내용</th><th>조치 담당자</th><th>업체</th><th>작업 시간 [h]</th><th>기록일</th></tr></thead><tbody>
     ${shown.map((r) => `<tr><td>${esc(r.actionDate || r.date)}</td><td>${esc(r.equipment)}${r.synthetic ? ' <span class="muted">(합성)</span>' : ''}</td><td>${esc(r.unit)} / ${esc(r.action)}</td><td>${sec(r.beforeS)} → ${sec(r.afterS)}</td><td>${pct(1 - r.afterS / r.beforeS, 0)}</td><td>${esc(r.note)}</td><td>${r.owner ? esc(r.owner) : '<span class="bad">미기록</span>'}</td><td>${r.vendor ? esc(r.vendor) : '<span class="muted">사내</span>'}</td><td>${Number.isFinite(r.workHours) ? f1(r.workHours) : '–'}</td><td>${esc(r.date)}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">조건에 맞는 기록이 없습니다.</td></tr>'}
-    </tbody></table></div>
+    </tbody></table></div></details>
   </section>`;
 
   bindCapaSeg();
+  $main.querySelector('#seqTbl')?.addEventListener('toggle', (e) => { state.seqOpen = e.target.open; });
+  bindAutomate();
   const img = $main.querySelector('#drwShow');
   if (img) img.src = eq.drawing;
   $main.querySelector('#eqSel').addEventListener('change', (e) => {
@@ -1206,11 +1256,11 @@ function renderLoss() {
     </section>
 
     <section class="card" aria-label="상태 타임라인">
-      <div class="head"><h2>하루 상태 타임라인</h2>
+      <div class="head"><h2>상태 타임라인</h2>
         <div class="seg" role="group" aria-label="일차">${Array.from({ length: days }, (_, d) => `<button type="button" data-day="${d}" aria-pressed="${L.day === d}">${d + 1}일차</button>`).join('')}</div>
-        <span class="muted">점선 = 교대(8시·20시) · 막대에 마우스를 올리면 시각·상태</span></div>
-      ${stateBands(r.bands, Math.min(L.day, days - 1))}
-      ${legend(Object.entries(BAND_LABEL).filter(([k]) => k !== '.').map(([k, v]) => [v, BAND_COLOR[k]]))}
+        <div class="seg" role="group" aria-label="구간">${[['day', '하루'], ['dayShift', '주간 8~20시'], ['night', '야간 20~익일 8시']].map(([k, t]) => `<button type="button" data-range="${k}" aria-pressed="${L.range === k}">${t}</button>`).join('')}</div></div>
+      ${(() => { const d = Math.min(L.day, days - 1) * 1440; const [a, b] = L.range === 'dayShift' ? [d + 480, d + 1200] : L.range === 'night' ? [d + 1200, d + 1920] : [d, d + 1440]; const off = r.offsetS || 0; const avail = Object.fromEntries(Object.keys(r.bands).map((eq) => [eq, runShare(r.spans[eq], a * 60 - off, b * 60 - off)])); return stateTimeline(r.bands, r.stops, { fromMin: a, toMin: b, offsetS: off, avail }); })()}
+      ${legend([...Object.entries(TL_LABEL).map(([k, v]) => [v, TL_COLOR[k]]), ['막대 위 노란 띠 = 황색(경고 중 가동)', '#eab308'], ['막대 아래 주황 눈금 = 짧은 정지 1회', '#f97316']])}
     </section>
 
     ${bn ? `<section class="card" aria-label="순간 병목">
@@ -1250,9 +1300,22 @@ function renderLoss() {
     </section>
 
     <section class="card" aria-label="타이머 여유값">
-      <div class="head"><h2>타이머 여유값 · 시운전 때 넉넉히 잡은 대기 시간</h2><span class="muted">○ 설정값(= 100 %) · ● 실제 최대 · 초록 = 줄일 수 있는 폭(실제 최대 × 1.2는 남김)</span></div>
-      ${r.timers.length ? dumbbell(r.timers.map((t) => ({ label: `${t.eq} · ${t.name || t.step}`, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS, text: t.safety ? '안전 항목 제외' : !t.classified ? '분류 필요(name 열에 동작 이름)' : t.reduceS > 0 ? `−${t.reduceS.toFixed(2)} s${t.quality ? ' · DOE 검증 필요' : ''}` : '여유 없음' }))) : '<p class="muted">타이머 로그가 없습니다.</p>'}
-      ${eff.length ? `<strong class="sub">설비 CT[s/개] · 전 = 현재, 후 = 검증 필요 항목까지 줄였을 때(괄호 안 = 품질 영향 없는 항목만)</strong>${beforeAfter(eff.map((x) => ({ label: `${x.eq} (${f1(x.safe)} s)`, a: x.before, b: x.all })), { unit: 's/개', lowerIsBetter: true, labelW: 190 })}${mism ? `<p class="bad" style="margin:0">설정값이 동작 Sequence 시간과 다른 타이머 ${mism}건은 기준이 달라 CT 효과에서 뺐습니다.</p>` : ''}<p class="muted" style="margin:0">CT가 줄지 않는 설비는 줄인 타이머가 병목 유닛·임계 경로 밖에 있는 경우입니다. 품질 영향(안정·판분리·건조 등) 표시 항목은 DOE 검증과 고객 변경 승인 확인 후 적용합니다.</p>` : ''}
+      <div class="head"><h2>타이머 여유값 · 어느 대기 시간부터 줄일까</h2><span class="muted">막대 = 설정값[s] · 진회색 = 실제 최대 · 연회색 = 남길 여유(실제 최대 × 0.2) · 초록 = 줄일 수 있는 폭 · 오른쪽 = 그 타이머만 줄였을 때 설비 CT 변화</span></div>
+      ${(() => {
+        const items = timerItemEffects(r.timers, LOG_MACHINES, MODELS);
+        if (!items.length) return '<p class="muted">타이머 로그가 없습니다.</p>';
+        const effOf = (eq) => eff.find((x) => x.eq === eq);
+        const groups = [...new Set(items.map((x) => x.eq))].map((eq) => {
+          const rows = items.filter((x) => x.eq === eq).sort((a, b) => b.ctGainS - a.ctGainS || b.reduceS - a.reduceS);
+          const e = effOf(eq);
+          return { eq, best: rows[0].ctGainS, title: eq, sub: e ? `설비 CT ${f1(e.before)} → ${f1(e.all)} s/개 (모두 줄였을 때)` : rows[0].ctBefore == null ? '동작 Sequence 없음 · CT 계산 불가' : `설비 CT ${f1(rows[0].ctBefore)} s/개 · CT 줄일 항목 없음`,
+            rows: rows.map((t) => ({ label: t.name || t.step, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS,
+              ctGain: t.ctGainS >= 0.005 ? t.ctGainS : 0, tag: t.safety ? '안전 항목 · 줄이지 않음' : !t.classified ? '분류 필요(name 열)' : (t.quality && t.reduceS > 0 ? 'DOE 검증 필요 · ' : '') + (!t.match ? '설정값 ≠ 동작 시간 · CT 계산 제외' : t.reduceS > 0 ? `${t.setpointS} → ${(t.setpointS - t.reduceS).toFixed(2)} s · ${t.ctGainS >= 0.005 ? `CT −${t.ctGainS.toFixed(2)} s` : 'CT 영향 없음(병목 밖)'}` : '여유 없음(실제 ≈ 설정값)') })) };
+        }).sort((a, b) => b.best - a.best);
+        return timerBars(groups);
+      })()}
+      ${mism ? `<p class="bad" style="margin:0">설정값이 동작 Sequence 시간과 다른 타이머 ${mism}건은 기준이 달라 CT 효과에서 뺐습니다.</p>` : ''}
+      <p class="concl1">CT 영향이 있는 것(병목 유닛·임계 경로 안)부터 줄입니다. 'CT 영향 없음'은 줄여도 생산량이 늘지 않습니다. 품질 영향 항목(안정·판분리·건조 등)은 DOE 검증과 고객 변경 승인 확인 후 적용합니다.</p>
     </section>`;
   }
   $main.innerHTML = `
@@ -1281,6 +1344,7 @@ function renderLoss() {
   $main.querySelector('#lossDl')?.addEventListener('click', () => download('state_log_sample.csv', L.csv, 'text/csv'));
   $main.querySelector('#lossTh')?.addEventListener('change', (e) => { const v = e.target.value === '' ? null : Number(e.target.value); L.thresholdS = v && v > 0 ? v : null; if (L.csv) runLoss('lossAnalyze', L.csv); });
   $main.querySelectorAll('[data-day]').forEach((b) => b.addEventListener('click', () => { L.day = Number(b.dataset.day); render(); }));
+  $main.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { L.range = b.dataset.range; render(); }));
   $main.querySelector('#lossEq')?.addEventListener('change', (e) => { L.eq = e.target.value; render(); });
   $main.querySelectorAll('[data-owner]').forEach((el) => el.addEventListener('change', () => { L.ownerOf = { ...L.ownerOf, [el.dataset.owner]: el.value }; render(); }));
   bindCapaSeg();

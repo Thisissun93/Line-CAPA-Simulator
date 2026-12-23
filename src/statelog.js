@@ -607,6 +607,8 @@ export function analyzeLoss({ csv, timerCsv = '', line = [], procAlarms = [], th
     mttr: { stopsN: mt.stops.length, missing: mt.missing, byOperator: mt.byOperator, byShift: mt.byShift, byEq: mt.byEq, peopleMin: mt.stops.reduce((a, s) => a + (s.seg ? s.seg.cog + s.seg.travel : 0), 0) },
     skills: skillMatrix(mt), owners: om, timers: timerMargins(tl.rows, { names: timerNames }),
     bands: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, minuteBands(iv, endT, th, offsetS)])), offsetS,
+    stops: stopMarks(byEq, th),
+    spans: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, iv.map((it) => [it.start, it.end, it.state])])),
   };
 }
 
@@ -618,4 +620,24 @@ export function groupOwners(buckets, ownerOf) {
     by[o].h += h; if (h > 0) by[o].parts.push({ key: k, h });
   }
   return Object.values(by).sort((a, b) => b.h - a.h);
+}
+
+// 타임라인 표시용 정지 목록: 설비별 [시작 s, 끝 s, 종류(M 짧은 정지 · B 고장 · P 계획 정지), 알람]
+export function stopMarks(byEq, thresholdS) {
+  const out = {};
+  for (const [eq, iv] of byEq) {
+    out[eq] = iv.filter((it) => it.state === 'STOP').map((it) => [it.start, it.end, it.reason === 'PM' || it.reason === 'SETUP' ? 'P' : it.end - it.start < thresholdS ? 'M' : 'B', it.alarm || it.reason || '']);
+  }
+  return out;
+}
+
+// 구간 가동률: 실제 상태 구간을 [aS, bS)로 잘라 RUN 시간 ÷ 기록된 시간(분 막대는 보기용이라 비율 계산에 쓰지 않는다)
+export function runShare(spans, aS, bS) {
+  let run = 0; let known = 0;
+  for (const [s, e, st] of spans || []) {
+    const d = Math.min(e, bS) - Math.max(s, aS);
+    if (d <= 0) continue;
+    known += d; if (st === 'RUN') run += d;
+  }
+  return known > 0 ? run / known : null;
 }

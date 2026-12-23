@@ -131,3 +131,81 @@ export function dumbbell(rows, { width = 760, labelW = 270 } = {}) {
   });
   return `<svg viewBox="0 0 ${width} ${rows.length * rowH + 16}" width="100%" role="img" aria-label="타이머 여유값">${p.join('')}</svg>`;
 }
+
+// 상태 타임라인(개선판): 큰 덩어리만 색으로(가동·고장·계획 정지·대기), 황색은 막대 위 얇은 띠,
+// 짧은 정지는 막대 아래 눈금, 20 min 넘는 고장은 알람 코드를 글자로 붙인다. 오른쪽 = 구간 가동률.
+const TL_GROUP = { R: 'G', Y: 'G', M: 'G', B: 'B', P: 'P', S: 'S', K: 'K', O: 'O', U: 'O', '.': '.' };
+export const TL_COLOR = { G: '#22c55e', B: '#dc2626', P: '#7c3aed', S: '#94a3b8', K: '#cbd5e1', O: '#e2e8f0', '.': '#ffffff' };
+export const TL_LABEL = { G: '가동', B: '고장', P: '계획 정지(PM·모델 교체)', S: '자재 대기', K: '배출 대기', O: '기타·원인 미확인 대기' };
+export function stateTimeline(bands, stops, { fromMin, toMin, offsetS = 0, avail = {}, width = 980, labelW = 110, rightW = 90 } = {}) {
+  const eqs = Object.keys(bands);
+  const rowH = 46; const plotW = width - labelW - rightW;
+  const span = toMin - fromMin;
+  const xOf = (m) => labelW + ((m - fromMin) / span) * plotW;
+  const p = [];
+  eqs.forEach((eq, i) => {
+    const s = bands[eq];
+    const y = 22 + i * rowH;
+    p.push(`<text x="${labelW - 8}" y="${y + 15}" text-anchor="end" dominant-baseline="middle" font-size="13" font-weight="600" fill="#0f172a">${esc(eq)}</text>`);
+    let k = fromMin;
+    while (k < toMin) {
+      const g = TL_GROUP[s[k] ?? '.'] || 'O';
+      let j = k; while (j < toMin && (TL_GROUP[s[j] ?? '.'] || 'O') === g) j++;
+      p.push(`<rect x="${xOf(k)}" y="${y + 6}" width="${Math.max(0.6, xOf(j) - xOf(k))}" height="18" fill="${TL_COLOR[g]}"><title>${esc(eq)} ${hm(k)}~${hm(j)} (${j - k} min) · ${TL_LABEL[g] || '기록 없음'}</title></rect>`);
+      k = j;
+    }
+    // 황색(경고 중 가동): 막대 위 얇은 띠
+    k = fromMin;
+    while (k < toMin) {
+      if (s[k] !== 'Y') { k++; continue; }
+      let j = k; while (j < toMin && s[j] === 'Y') j++;
+      p.push(`<rect x="${xOf(k)}" y="${y + 1}" width="${Math.max(1.2, xOf(j) - xOf(k))}" height="4" fill="#eab308"><title>${hm(k)}~${hm(j)} 황색(경고 중 가동)</title></rect>`);
+      k = j;
+    }
+    for (const [a, b, kind, alarm] of stops[eq] || []) {
+      const ma = (a + offsetS) / 60; const mb = (b + offsetS) / 60;
+      if (mb < fromMin || ma > toMin) continue;
+      if (kind === 'M') p.push(`<line x1="${xOf(ma)}" y1="${y + 26}" x2="${xOf(ma)}" y2="${y + 33}" stroke="#f97316" stroke-width="1.5"><title>${hm(ma)} 짧은 정지 ${Math.round(b - a)} s · ${esc(alarm)}</title></line>`);
+      else if (kind === 'B' && mb - ma >= 20 && xOf(Math.min(mb, toMin)) - xOf(Math.max(ma, fromMin)) > 30) {
+        const code = String(alarm).split(' ')[0];
+        p.push(`<text x="${(xOf(Math.max(ma, fromMin)) + xOf(Math.min(mb, toMin))) / 2}" y="${y + 43}" text-anchor="middle" font-size="10" fill="#b91c1c">${esc(code)} ${Math.round(mb - ma)}분</text>`);
+      }
+    }
+    p.push(`<text x="${width - rightW + 8}" y="${y + 15}" dominant-baseline="middle" font-size="13" font-weight="700" fill="${avail[eq] != null && avail[eq] < 0.8 ? '#b91c1c' : '#15803d'}">가동 ${avail[eq] != null ? Math.round(avail[eq] * 100) : '–'}%</text>`);
+  });
+  const stepH = span > 900 ? 120 : 60;
+  for (let m = Math.ceil(fromMin / stepH) * stepH; m <= toMin; m += stepH) {
+    p.push(`<text x="${xOf(m)}" y="12" text-anchor="middle" font-size="11" fill="#64748b">${hm(m)}</text><line x1="${xOf(m)}" y1="16" x2="${xOf(m)}" y2="${22 + eqs.length * rowH - 8}" stroke="#e2e8f0"/>`);
+  }
+  return `<svg viewBox="0 0 ${width} ${22 + eqs.length * rowH}" width="100%" role="img" aria-label="설비 상태 타임라인">${p.join('')}</svg>`;
+}
+function hm(m) { const d = Math.floor(m / 1440); const h = Math.floor((m % 1440) / 60); const mm = Math.floor(m % 60); return `${d ? `${d + 1}일 ` : ''}${h}:${String(mm).padStart(2, '0')}`; }
+
+// 타이머 표(차트형): 설비별로 묶고, 한 줄 = 설정값 막대(s) 위에 실제 최대·남길 여유·줄일 폭을 겹쳐 그린다.
+// rows = [{ label, setpoint, max, keep, reduce, ctGain, tag }] (같은 그룹 안에서 같은 축)
+export function timerBars(groups, { width = 980, labelW = 200, rightW = 300 } = {}) {
+  const plotW = width - labelW - rightW;
+  const rowH = 28;
+  const p = [];
+  let y = 4;
+  for (const g of groups) {
+    p.push(`<text x="4" y="${y + 14}" font-size="13" font-weight="700" fill="#0f172a">${esc(g.title)}</text><text x="${width - 4}" y="${y + 14}" text-anchor="end" font-size="12" fill="#334155">${esc(g.sub)}</text>`);
+    y += 22;
+    const M = Math.max(1e-9, ...g.rows.map((r) => Math.max(r.setpoint, r.max)));
+    for (const r of g.rows) {
+      const x0 = labelW; const xs = x0 + (r.setpoint / M) * plotW; const xm = x0 + (Math.min(r.max, r.setpoint) / M) * plotW; const xk = x0 + (Math.min(r.keep, r.setpoint) / M) * plotW;
+      p.push(`<text x="${labelW - 8}" y="${y + rowH / 2}" text-anchor="end" dominant-baseline="middle" font-size="12" fill="#0f172a">${esc(r.label)}</text>`);
+      p.push(`<rect x="${x0}" y="${y + 6}" width="${xs - x0}" height="${rowH - 12}" fill="#f8fafc" stroke="#94a3b8"><title>설정값 ${r.setpoint} s</title></rect>`);
+      p.push(`<rect x="${x0}" y="${y + 6}" width="${xm - x0}" height="${rowH - 12}" fill="#334155"><title>실제 최대 ${r.max.toFixed(3)} s</title></rect>`);
+      if (r.reduce > 0) {
+        p.push(`<rect x="${xm}" y="${y + 6}" width="${Math.max(0, xk - xm)}" height="${rowH - 12}" fill="#cbd5e1"><title>남길 여유(실제 최대 × 0.2)</title></rect>`);
+        p.push(`<rect x="${xk}" y="${y + 6}" width="${Math.max(0, xs - xk)}" height="${rowH - 12}" fill="#22c55e"><title>줄일 수 있는 폭 ${r.reduce.toFixed(2)} s</title></rect>`);
+      } else if (r.max > r.setpoint) p.push(`<rect x="${xs}" y="${y + 6}" width="4" height="${rowH - 12}" fill="#dc2626"><title>실제가 설정값보다 김(${r.max.toFixed(3)} s)</title></rect>`);
+      p.push(`<text x="${xs + 6}" y="${y + rowH / 2}" dominant-baseline="middle" font-size="11" fill="#475569">${r.setpoint} s</text>`);
+      p.push(`<text x="${width - rightW + 44}" y="${y + rowH / 2}" dominant-baseline="middle" font-size="12" font-weight="700" fill="${r.ctGain > 0 ? '#15803d' : '#64748b'}">${esc(r.tag)}</text>`);
+      y += rowH;
+    }
+    y += 8;
+  }
+  return `<svg viewBox="0 0 ${width} ${y}" width="100%" role="img" aria-label="타이머 여유값">${p.join('')}</svg>`;
+}
