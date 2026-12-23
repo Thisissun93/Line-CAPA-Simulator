@@ -172,22 +172,22 @@ export const SLOTS = {
   AOI: { id: 'AOI', cell: 'L3', stepName: '③ AOI 검사', slotLengthMm: 1200, iface: 'SMEMA', availability: 0.92, reworkRate: 0.01, cv: 0.08, mttrMin: 30, buffer: 10, batch: 1 },
 };
 
-// 설비 후보(교체 라이브러리). current = 지금 설치된 설비. costM = 투자비[백만원](현행은 0).
+// 설비 후보(교체 라이브러리). current = 지금 설치된 설비. costM = 교체 투자비[백만원](현행은 0), priceM = 설비 1대 새로 살 때 가격[백만원](투자 비교의 '설비 +1대' 안).
 // kind: sequence(동작 Sequence로 CT 계산) | flow(연속 컨베이어: CT = (보드 길이 + 간격) ÷ 컨베이어 속도)
 // base + patch = 기존 설비의 유닛 하나만 바꾼 후보(유닛 교체). patch: scale(자원 시간 배율) · qty(자원 수량) · time(동작별 시간[s])
 export const MODELS = [
-  { id: 'SAW-1', slot: 'SAW', name: '싱귤레이션 쏘 + 소터(현행)', current: true, kind: 'sequence', seq: SEQ_SAW, pipeline: true, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 0 },
-  { id: 'SAW-DS', slot: 'SAW', name: '절단부 · 고속 듀얼 스핀들 동시 절단', kind: 'sequence', base: 'SAW-1', patch: { scale: { resources: ['스핀들'], factor: 0.55 } }, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 450, note: '스핀들 동작만 바꾸는 유닛 교체' },
-  { id: 'SAW-IR', slot: 'SAW', name: '건조부 · IR 히터 건조(8 → 4 s)', kind: 'sequence', base: 'SAW-1', patch: { time: { S22: 4 } }, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 80, note: '병목이 아닌 유닛을 바꾸면 CT가 줄지 않는 예' },
-  { id: 'HDL-1', slot: 'HDL', name: '테스트 핸들러(현행 · 1-para)', current: true, kind: 'sequence', seq: SEQ_HDL, pipeline: true, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 0 },
-  { id: 'HDL-2P', slot: 'HDL', name: '검사부 · 2-para(검사 자리 2개)', kind: 'sequence', base: 'HDL-1', patch: { qty: { resources: ['검사 셔틀', '프레스 Z축', '테스터', '검사 PC'], qty: 2 } }, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 250, note: '검사 자리를 2개로 늘리는 유닛 교체(검사부 장치 4종 모두 2벌)' },
-  { id: 'HDL-VS', slot: 'HDL', name: '정렬부 · 고속 비전(촬영·연산 −40 %)', kind: 'sequence', base: 'HDL-1', patch: { scale: { resources: ['비전 카메라', '비전 PC'], factor: 0.6 } }, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 60 },
-  { id: 'PRT-1', slot: 'PRT', name: '솔더 페이스트 인쇄기(현행)', current: true, kind: 'sequence', seq: SEQ_PRT, pipeline: false, lengthMm: 1300, iface: 'SMEMA', costM: 0 },
-  { id: 'PRT-F', slot: 'PRT', name: '고속 인쇄기(반입·보정·스트로크 단축)', kind: 'sequence', seq: SEQ_PRT_FAST, pipeline: false, lengthMm: 1450, iface: 'SMEMA', costM: 400 },
-  { id: 'RFL-8', slot: 'RFL', name: '리플로우 오븐 8존(현행)', current: true, kind: 'flow', flow: { boardLengthMm: 250, gapMm: 50, heatedLengthMm: 3000, profileTimeS: 200, maxSpeedMmS: 25 }, lengthMm: 5200, iface: 'SMEMA', costM: 0 },
-  { id: 'RFL-10', slot: 'RFL', name: '리플로우 오븐 10존(가열 구간 3.75 m)', kind: 'flow', flow: { boardLengthMm: 250, gapMm: 50, heatedLengthMm: 3750, profileTimeS: 200, maxSpeedMmS: 25 }, lengthMm: 6300, iface: 'SMEMA', costM: 550 },
-  { id: 'AOI-A', slot: 'AOI', name: 'AOI 검사기 A(현행 · 카메라 1대)', current: true, kind: 'sequence', seq: SEQ_AOI_A, pipeline: false, lengthMm: 1100, iface: 'SMEMA', costM: 0 },
-  { id: 'AOI-B', slot: 'AOI', name: 'AOI 검사기 B(카메라 2대 · GPU 판정)', kind: 'sequence', seq: SEQ_AOI_B, pipeline: false, lengthMm: 1150, iface: 'SMEMA', costM: 350 },
+  { id: 'SAW-1', slot: 'SAW', name: '싱귤레이션 쏘 + 소터(현행)', current: true, kind: 'sequence', seq: SEQ_SAW, pipeline: true, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 0, priceM: 900 },
+  { id: 'SAW-DS', slot: 'SAW', name: '절단부 · 고속 듀얼 스핀들 동시 절단', kind: 'sequence', base: 'SAW-1', patch: { scale: { resources: ['스핀들'], factor: 0.55 } }, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 450, priceM: 1300, note: '스핀들 동작만 바꾸는 유닛 교체' },
+  { id: 'SAW-IR', slot: 'SAW', name: '건조부 · IR 히터 건조(8 → 4 s)', kind: 'sequence', base: 'SAW-1', patch: { time: { S22: 4 } }, lengthMm: 3000, iface: '매거진·트레이(수동 공급)', costM: 80, priceM: 950, note: '병목이 아닌 유닛을 바꾸면 CT가 줄지 않는 예' },
+  { id: 'HDL-1', slot: 'HDL', name: '테스트 핸들러(현행 · 1-para)', current: true, kind: 'sequence', seq: SEQ_HDL, pipeline: true, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 0, priceM: 400 },
+  { id: 'HDL-2P', slot: 'HDL', name: '검사부 · 2-para(검사 자리 2개)', kind: 'sequence', base: 'HDL-1', patch: { qty: { resources: ['검사 셔틀', '프레스 Z축', '테스터', '검사 PC'], qty: 2 } }, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 250, priceM: 650, note: '검사 자리를 2개로 늘리는 유닛 교체(검사부 장치 4종 모두 2벌)' },
+  { id: 'HDL-VS', slot: 'HDL', name: '정렬부 · 고속 비전(촬영·연산 −40 %)', kind: 'sequence', base: 'HDL-1', patch: { scale: { resources: ['비전 카메라', '비전 PC'], factor: 0.6 } }, lengthMm: 2200, iface: '트레이(수동 공급)', costM: 60, priceM: 450 },
+  { id: 'PRT-1', slot: 'PRT', name: '솔더 페이스트 인쇄기(현행)', current: true, kind: 'sequence', seq: SEQ_PRT, pipeline: false, lengthMm: 1300, iface: 'SMEMA', costM: 0, priceM: 350 },
+  { id: 'PRT-F', slot: 'PRT', name: '고속 인쇄기(반입·보정·스트로크 단축)', kind: 'sequence', seq: SEQ_PRT_FAST, pipeline: false, lengthMm: 1450, iface: 'SMEMA', costM: 400, priceM: 400 },
+  { id: 'RFL-8', slot: 'RFL', name: '리플로우 오븐 8존(현행)', current: true, kind: 'flow', flow: { boardLengthMm: 250, gapMm: 50, heatedLengthMm: 3000, profileTimeS: 200, maxSpeedMmS: 25 }, lengthMm: 5200, iface: 'SMEMA', costM: 0, priceM: 500 },
+  { id: 'RFL-10', slot: 'RFL', name: '리플로우 오븐 10존(가열 구간 3.75 m)', kind: 'flow', flow: { boardLengthMm: 250, gapMm: 50, heatedLengthMm: 3750, profileTimeS: 200, maxSpeedMmS: 25 }, lengthMm: 6300, iface: 'SMEMA', costM: 550, priceM: 550 },
+  { id: 'AOI-A', slot: 'AOI', name: 'AOI 검사기 A(현행 · 카메라 1대)', current: true, kind: 'sequence', seq: SEQ_AOI_A, pipeline: false, lengthMm: 1100, iface: 'SMEMA', costM: 0, priceM: 300 },
+  { id: 'AOI-B', slot: 'AOI', name: 'AOI 검사기 B(카메라 2대 · GPU 판정)', kind: 'sequence', seq: SEQ_AOI_B, pipeline: false, lengthMm: 1150, iface: 'SMEMA', costM: 350, priceM: 350 },
 ];
 
 export const DEFAULT_SELECTION = Object.fromEntries(MODELS.filter((m) => m.current).map((m) => [m.slot, m.id]));

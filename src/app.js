@@ -40,7 +40,7 @@ const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : '–');
 const int = (x) => Math.round(x).toLocaleString('ko-KR');
 const pct = (x, d = 1) => `${(x * 100).toFixed(d)}%`;
 const signed = (x) => `${x >= 0 ? '+' : '−'}${int(Math.abs(x))}`;
-const months = (m) => (Number.isFinite(m) ? (m < 1 ? `${f1(m * 30)}일` : `${f1(m)}개월`) : '회수 불가');
+const months = (m) => (Number.isFinite(m) ? (m < 1 ? `${f1(m * 30)}일` : `${f1(m)}개월`) : '불가');
 
 function kpi(label, value, sub, warn = false) {
   return `<div class="kpi"><span class="muted">${label}</span><span class="v ${warn ? 'bad' : ''}">${value}</span><span class="muted">${sub}</span></div>`;
@@ -118,7 +118,7 @@ const swapCandidates = (sid) => MODELS.filter((m) => m.slot === sid && m.id !== 
 function overridesFor(cellId) {
   // 화면에서 고친 운영 조건(가동률·재작업률·시뮬레이션 값)을 교체 비교에도 그대로 쓴다
   const c = cellOf(cellId);
-  return Object.fromEntries(c.slots.map((sid, i) => { const s = state.cellSteps[cellId][i]; return [sid, { availability: s.availability, reworkRate: s.reworkRate, cv: s.cv, mttrMin: s.mttrMin, buffer: s.buffer, batch: s.batch, plannedH: s.plannedH, plannedPerMonth: s.plannedPerMonth }]; }));
+  return Object.fromEntries(c.slots.map((sid, i) => { const s = state.cellSteps[cellId][i]; return [sid, { machines: s.machines, availability: s.availability, reworkRate: s.reworkRate, cv: s.cv, mttrMin: s.mttrMin, buffer: s.buffer, batch: s.batch, plannedH: s.plannedH, plannedPerMonth: s.plannedPerMonth }]; }));
 }
 // 화면에서 사이클타임을 직접 고쳤으면 교체 비교의 '교체 전'이 현재 입력과 달라진다 → 안내
 function ctEdited(cellId) {
@@ -773,6 +773,8 @@ const DT_TEMPLATE = 'instruction,category,task,std_min,actual_min,samples,mode,i
 
 function renderDown() {
   const d = state.dt;
+  // 셀을 바꾸면 반영 대상 단계도 그 셀의 단계로 맞춘다(옛 셀 단계 이름이 남아 반영이 안 되는 것 방지)
+  if (!state.steps.some((x) => x.name === d.lineStep)) d.lineStep = state.steps.some((x) => x.name === DT_LINE_STEP) ? DT_LINE_STEP : state.steps[0].name;
   const { tasks, errors } = parseDowntimeCsv(d.csv);
   const msg = d.msg;
   d.msg = null;
@@ -858,7 +860,7 @@ function renderDown() {
   $main.querySelectorAll('[data-dt]').forEach((el) => el.addEventListener('change', () => { state.dt[el.dataset.dt] = Number(el.value); render(); }));
   $main.querySelector('#dtStep')?.addEventListener('change', (e) => { state.dt.lineStep = e.target.value; });
   $main.querySelector('#dtApply')?.addEventListener('click', () => {
-    const st = state.steps.find((x) => x.name === state.dt.lineStep);
+    const st = state.steps.find((x) => x.name === ($main.querySelector('#dtStep')?.value || state.dt.lineStep));
     // 같은 단계에 다시 반영하면 이전 반영분을 바꿔 끼운다(누적 금지). 기준은 처음 반영 전 가동률.
     if (st) {
       const prev = state.dtApplied[st.name];

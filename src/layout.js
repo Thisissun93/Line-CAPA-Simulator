@@ -101,7 +101,11 @@ export function cellSteps(cell, slots, models, selection, overrides = {}) {
     if (m.slot !== sid) throw new Error(`${m.name}은 ${slot.stepName} 자리용 후보가 아닙니다.`);
     const ctMin = modelCt(models, mid).ctS / 60;
     const { id, cell: _c, stepName, slotLengthMm, iface, ...ops } = slot;
-    return withSimDefaults({ ...ops, ...(overrides[sid] || {}), name: stepName, machines: 1, ctMin, idealCtMin: ctMin, machineCostM: m.costM, model: m.id });
+    // 설비 대수는 화면 입력값(overrides.machines)을 따르고 기본 1대. 교체는 그 단계 설비 전부를 같은 후보로 바꾼다고 본다.
+    // machineCostM = 설비 1대 추가 구매가(투자 비교의 '설비 +1대' 안), costM(교체 투자비)과 다르다.
+    const machines = overrides[sid]?.machines ?? 1;
+    if (!(Number.isInteger(machines) && machines >= 1)) throw new Error(`${stepName}: 설비 대수[대]는 1 이상 정수여야 합니다.`);
+    return withSimDefaults({ ...ops, ...(overrides[sid] || {}), name: stepName, machines, ctMin, idealCtMin: ctMin, machineCostM: m.priceM, model: m.id });
   });
 }
 
@@ -143,7 +147,8 @@ export function compareSwap({ cell, slots, models, before, after, hours, overrid
   const A = summarize(cell, sa, hours);
   const B = summarize(cell, sb, hours);
   const changed = cell.slots.filter((sid) => before[sid] !== after[sid]);
-  const costM = changed.reduce((a, sid) => a + findModel(models, after[sid]).costM - findModel(models, before[sid]).costM, 0);
+  // 교체 투자비 = (후보 교체 투자비 − 현재 설비 교체 투자비, 음수면 0) × 그 단계 설비 대수(전부 바꾼다고 봄)
+  const costM = changed.reduce((a, sid) => { const k = sa.find((s) => s.name === slots[sid].stepName).machines; return a + Math.max(0, findModel(models, after[sid]).costM - findModel(models, before[sid]).costM) * k; }, 0);
   // 바꾼 설비 단독 증가: 그 단계 처리능력만 보면 얼마나 늘어 보이는가(라인 증가와 비교해 병목 이동을 보여 준다)
   const alone = changed.map((sid) => {
     const name = slots[sid].stepName;

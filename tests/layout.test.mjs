@@ -148,3 +148,21 @@ test('화면 예시: 개선 기록·작업 지침이 점검을 통과한다', ()
   // 인쇄기 계획 정지가 ① 솔더 인쇄의 가동률 손실 안에 들어가야 라인 시뮬레이션이 돈다
   assert.ok(a.monthlyH <= (1 - SLOTS.PRT.availability) * HOURS, `${a.monthlyH}`);
 });
+
+test('설비 대수 유지: 화면에서 2대로 바꾸면 교체 비교의 교체 전도 2대, 교체 투자비도 2대분', () => {
+  const ov = { HDL: { machines: 2 } };
+  const r = compareSwap({ cell: cell('L2'), slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: { ...DEFAULT_SELECTION, HDL: 'HDL-2P' }, hours: HOURS, overrides: ov });
+  const one = compareSwap({ cell: cell('L2'), slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: DEFAULT_SELECTION, hours: HOURS });
+  close(r.before.capacity, one.before.capacity * 2);
+  close(r.costM, 250 * 2);
+  assert.throws(() => cellSteps(cell('L2'), SLOTS, MODELS, DEFAULT_SELECTION, { HDL: { machines: 0 } }));
+});
+
+test('설비 추가 구매가(priceM)는 교체 투자비(costM)와 별개: 현행 설비도 추가 구매가는 0이 아니다', () => {
+  for (const m of MODELS) assert.ok(m.priceM > 0, m.id);
+  const steps = cellSteps(cell('L3'), SLOTS, MODELS, DEFAULT_SELECTION);
+  assert.ok(steps.every((s) => s.machineCostM > 0));
+  // 이미 적용한 후보에서 원래 설비로 되돌리는 교체 투자비는 음수가 아니라 0
+  const back = compareSwap({ cell: cell('L3'), slots: SLOTS, models: MODELS, before: { ...DEFAULT_SELECTION, AOI: 'AOI-B' }, after: DEFAULT_SELECTION, hours: HOURS });
+  assert.equal(back.costM, 0);
+});
