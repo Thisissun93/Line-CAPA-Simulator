@@ -126,6 +126,11 @@ function applySelection(cellId, onlySlot = null) {
   });
 }
 
+// 바뀐 자리에 속한 설비를 ③에서 보고 있으면 지금 설치된 설비로 맞춘다(되돌린 설비를 계속 분석하지 않게)
+function syncEquip(diff) {
+  const m = MODELS.find((x) => x.id === state.equipSel);
+  if (m && m.slot && diff.includes(m.slot)) selectEquip(state.selection[m.slot]);
+}
 function selectEquip(id) {
   if (!state.equips.some((e) => e.id === id)) return;
   state.equipSel = id; state.placeStep = ''; state.reflectStep = ''; state.reflectCheck = null;
@@ -339,7 +344,8 @@ function renderLayout() {
     const ks = draftChanged();
     applyChangeSet(draftSel(), ks.map((k) => SLOTS[k].stepName).join('·'));
     state.draft = {};
-    const m = state.selection[sid]; if (ks.includes(sid)) selectEquip(m); // 설비 동작 분석도 새 설비로
+    if (ks.includes(sid)) selectEquip(state.selection[sid]); // 설비 동작 분석도 새 설비로
+    syncEquip(ks);
     state.cellSel = cid; state.flash = `적용했습니다: ${ks.map((k) => `${SLOTS[k].stepName} → ${findModel(MODELS, state.selection[k]).name}`).join(', ')} · 라인 CAPA·설비 동작·결론 띠에 반영`;
     render();
   });
@@ -349,13 +355,13 @@ function renderLayout() {
     const diff = Object.keys(SLOTS).filter((k) => state.selection[k] !== h.selection[k]);
     state.selection = { ...h.selection };
     for (const k of diff) applySelection(SLOTS[k].cell, k);
-    if (diff.includes(sid)) selectEquip(state.selection[sid]);
+    syncEquip(diff);
     state.draft = {}; state.swapSim = null; state.flash = `변경 취소: ${h.label} 이전 설비로 되돌렸습니다`;
     render();
   });
   $main.querySelectorAll('input[data-cd]').forEach((el) => el.addEventListener('change', () => { const v = Number(el.value); if (Number.isFinite(v) && v >= 0) state.cellDemand[el.dataset.cd] = v; render(); }));
   $main.querySelectorAll('input[data-cm]').forEach((el) => el.addEventListener('change', () => { const v = Number(el.value); if (Number.isFinite(v) && v >= 0) state.cellMargin[el.dataset.cm] = v; render(); }));
-  $main.querySelector('#selReset')?.addEventListener('click', () => { applyChangeSet({ ...DEFAULT_SELECTION }, '처음 설비로'); state.draft = {}; selectEquip(state.selection[sid]); render(); });
+  $main.querySelector('#selReset')?.addEventListener('click', () => { const diff = Object.keys(SLOTS).filter((k) => state.selection[k] !== DEFAULT_SELECTION[k]); applyChangeSet({ ...DEFAULT_SELECTION }, '처음 설비로'); state.draft = {}; syncEquip(diff); render(); });
   $main.querySelectorAll('[data-goslot]').forEach((b) => b.addEventListener('click', () => { state.swapSlot = b.dataset.goslot; render(); $main.querySelector('[aria-label="설비 교체 비교"]')?.scrollIntoView({ block: 'start' }); }));
   $main.querySelector('#swapSim')?.addEventListener('click', () => {
     const args = state._swapArgs;
@@ -772,12 +778,18 @@ function storyBar(view) {
 // 화면 맨 아래: 다음 화면으로 이어지는 한 줄 + 버튼
 function nextStep(view) {
   const L3 = (() => { try { return lineCapacity(state.cellSteps[state.cellSel], state.hours, state.cellDemand[state.cellSel]); } catch { return null; } })();
-  const bnModel = (() => { if (!L3) return null; const c = curCell(); const i = state.cellSteps[state.cellSel].findIndex((x) => x.name === L3.bottleneck); return state.selection[c.slots[i]]; })();
+  const bnSlot = (() => { if (!L3) return null; const c = curCell(); const i = state.cellSteps[state.cellSel].findIndex((x) => x.name === L3.bottleneck); return c.slots[i] || null; })();
+  const bnModel = bnSlot ? state.selection[bnSlot] : null;
+  const seqOk = bnModel && state.equips.some((e) => e.id === bnModel);
   const r = state.loss.res;
   const btn = (to, label, extra = '') => `<button type="button" class="btn" data-next="${to}" ${extra}>${label} →</button>`;
   let say = ''; let btns = '';
   if (view === 'layout') { say = L3 ? `${esc(curCell().name.split('·')[0].trim())} 병목은 <strong>${esc(L3.bottleneck)}</strong>입니다. 얼마나 부족한지, 변동·고장을 넣어도 그런지 봅니다.` : '라인 CAPA를 봅니다.'; btns = btn('line', '② 라인 CAPA에서 확인'); }
-  if (view === 'line') { say = L3 ? `병목 <strong>${esc(L3.bottleneck)}</strong> 설비 안에서 어느 동작이 시간을 잡아먹는지 봅니다.` : ''; btns = btn('seq', `③ ${L3 ? esc(L3.bottleneck) : ''} 설비 동작 보기`, bnModel ? `data-equip="${esc(bnModel)}"` : ''); }
+  if (view === 'line') {
+    if (seqOk) { say = `병목 <strong>${esc(L3.bottleneck)}</strong> 설비 안에서 어느 동작이 시간을 잡아먹는지 봅니다.`; btns = btn('seq', `③ ${esc(L3.bottleneck)} 설비 동작 보기`, `data-equip="${esc(bnModel)}"`); }
+    else if (L3 && bnSlot) { say = `병목 <strong>${esc(L3.bottleneck)}</strong>(연속 설비)는 동작 Sequence가 없고(동작 Sequence 없음) 속도·가열 길이로 CT가 정해집니다. 교체 후보로 비교합니다.`; btns = btn('layout', `① ${esc(L3.bottleneck)} 교체 후보 보기`, `data-swapslot="${esc(bnSlot)}"`); }
+    else { say = '설비 안 동작을 봅니다.'; btns = btn('seq', '③ 설비 동작 보기'); }
+  }
   if (view === 'seq') { say = '설계상 CT 말고, 실제로 얼마나 자주·오래 멈추는지 상태 로그로 봅니다.'; btns = btn('loss', '④ 손실 발굴로'); }
   if (view === 'loss') { say = r ? '고장·짧은 정지 말고 계획 정지(PM·모델 교체)도 줄일 수 있는지 보거나, 지금까지 담은 안건으로 회의 자료를 만듭니다.' : '예시 로그를 분석하면 고장이 많은 설비·시간대가 나옵니다.'; btns = `${btn('down', '⑤ 비가동 보기')} ${btn('report', `⑥ 회의 자료 만들기(안건 ${state.agenda.length}건)`)}`; }
   if (view === 'down') { say = '찾은 내용을 담당 조직별 안건으로 묶어 회의 자료를 만듭니다.'; btns = btn('report', `⑥ 회의 자료 만들기(안건 ${state.agenda.length}건)`); }
@@ -798,7 +810,7 @@ function bindCapaSeg() {
     const y = window.scrollY; render(); window.scrollTo({ top: y });
   }));
   $main.querySelectorAll('[data-cv]').forEach((b) => b.addEventListener('click', () => { state.capaView = b.dataset.cv; render(); window.scrollTo({ top: 0 }); }));
-  $main.querySelectorAll('[data-next]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.equip) selectEquip(b.dataset.equip); state.capaView = b.dataset.next; render(); window.scrollTo({ top: 0 }); }));
+  $main.querySelectorAll('[data-next]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.equip) selectEquip(b.dataset.equip); if (b.dataset.swapslot && SLOTS[b.dataset.swapslot]) state.swapSlot = b.dataset.swapslot; state.capaView = b.dataset.next; render(); window.scrollTo({ top: 0 }); }));
   $main.querySelectorAll('[data-goseq]').forEach((b) => b.addEventListener('click', () => { selectEquip(b.dataset.goseq); state.capaView = 'seq'; render(); window.scrollTo({ top: 0 }); }));
   $main.querySelectorAll('[data-goline]').forEach((b) => b.addEventListener('click', () => { state.cellSel = b.dataset.goline; state.capaView = 'line'; render(); window.scrollTo({ top: 0 }); }));
 }
