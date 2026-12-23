@@ -92,3 +92,25 @@ test('고장 회복은 지금 가동률로 남은 비가동 시간까지만(가�
   const w2 = whyShort({ rows: rows2, demand: 1e9, hours: 100, alarm: { code: 'E', n: 1, min: 600, minPerMonth: 600 } });
   assert.ok(Math.abs(w2.all.find((x) => x.key === 'alarm').stepGain - 300) < 1e-9); // 남은 비가동 300 min
 });
+
+test('효과 비교: 건수 비율 신뢰구간으로 판정, 필요한 기간, 부작용', async () => {
+  const { compareEffect, cleanMetrics } = await import('../src/report.js');
+  const m = (days, n, by = {}) => ({ days, counts: { codeN: n }, perDay: { codeN: n / days }, byCode: by });
+  assert.equal(compareEffect(m(7, 30), m(7, 3)).verdict, '효과 있음');
+  assert.equal(compareEffect(m(7, 3), m(7, 30)).verdict, '나빠짐');
+  assert.equal(compareEffect(m(7, 9), m(7, 7)).verdict, '아직 판단 어려움');
+  assert.equal(compareEffect(m(7, 0), m(7, 0)).verdict, '해당 없음');
+  const c = compareEffect(m(7, 30), m(14, 6)); assert.ok(Math.abs(c.change - (6 / 14 / (30 / 7) - 1)) < 1e-12);
+  assert.ok(compareEffect(m(7, 30), m(7, 3)).needDays > 0);
+  const s = compareEffect(m(7, 10, { 'A|E-1': 2 }), m(7, 2, { 'A|E-1': 9 }));
+  assert.equal(s.side[0].key, 'A|E-1');
+  assert.equal(cleanMetrics({ days: 0 }), null);
+  assert.deepEqual(cleanMetrics({ days: 7, counts: { a: 1, b: 'x' } }).counts, { a: 1 });
+});
+
+test('안건의 효과 대상·기준 지표는 저장 후 복원 시 검증', () => {
+  const it = makeItem({ src: '손실 발굴', title: 'E-905 대책', target: { eq: '테스트 핸들러', code: 'E-905' }, baseline: { m: { days: 7, counts: { codeN: 9 }, perDay: { codeN: 9 / 7 }, byCode: {} }, src: '예시', date: '2026-12-24' } });
+  assert.equal(it.target.code, 'E-905'); assert.equal(it.baseline.m.counts.codeN, 9);
+  const back = parseAgenda(JSON.stringify([{ ...it, baseline: { m: { days: -1 } } }]))[0];
+  assert.equal(back.baseline, null); assert.equal(back.target.eq, '테스트 핸들러');
+});

@@ -293,3 +293,34 @@ test('기간 요약: 근무조·일자 경계를 넘는 고장은 겹치는 시�
   const d1 = stopSummary(stops, { fromDay: 1, toDay: 1 });
   assert.equal(d1.n, 0); assert.ok(Math.abs(d1.min - 30) < 1e-9);
 });
+
+test('효과 지표: 알람 지정·전체, 하루당 환산, 가동률은 RUN ÷ (RUN+STOP)', async () => {
+  const { effectMetrics } = await import('../src/statelog.js');
+  const res = { logHours: 48, stops: { A: [[0, 600, 'B', 'E-1 x'], [1000, 1060, 'M', 'E-2'], [2000, 2300, 'B', 'E-3'], [3000, 9000, 'P', 'PM']] }, spans: { A: [[0, 600, 'STOP'], [600, 3600, 'RUN'], [3600, 172800, 'IDLE']] } };
+  const m = effectMetrics(res, { eq: 'A', code: 'E-1' });
+  assert.equal(m.days, 2); assert.equal(m.counts.codeN, 1); assert.equal(m.counts.bmN, 2); assert.equal(m.counts.microN, 1);
+  assert.equal(m.perDay.bmN, 1); assert.ok(Math.abs(m.avail - 3000 / 3600) < 1e-12); assert.equal(m.mttrMin, 7.5);
+  assert.equal(effectMetrics(res, { eq: 'A' }).counts.codeN, 2); // 알람 없으면 고장 전체
+  assert.throws(() => effectMetrics(res, { eq: 'B' }));
+  assert.throws(() => effectMetrics(null));
+});
+
+test('적용 후 예시 로그: 대상 알람만 줄고(약 30 %), 다른 알람 빈도는 비슷', async () => {
+  const { afterSample, lossSample } = await import('../src/lossjobs.js');
+  const { effectMetrics } = await import('../src/statelog.js');
+  const { LOG_LINE: line } = await import('../src/presets.js');
+  const before = lossSample({ line });
+  const after = afterSample({ eq: '테스트 핸들러', code: 'E-905', line, days: 28 });
+  const b = effectMetrics(before, { eq: '테스트 핸들러', code: 'E-905' }); const a = effectMetrics(after, { eq: '테스트 핸들러', code: 'E-905' });
+  assert.ok(a.perDay.codeN < b.perDay.codeN * 0.7, `${a.perDay.codeN} vs ${b.perDay.codeN}`);
+  const other = (m) => Object.entries(m.byCode).filter(([k]) => k.startsWith('테스트 핸들러|') && !k.endsWith('E-905')).reduce((x, [, n]) => x + n, 0) / m.days;
+  assert.ok(Math.abs(other(a) / other(b) - 1) < 0.35);
+});
+
+test('효과 지표의 하루당 환산은 그 설비가 기록된 시간 기준', async () => {
+  const { effectMetrics } = await import('../src/statelog.js');
+  const res = { logHours: 24 * 7, stops: { A: [[6 * 86400, 6 * 86400 + 60, 'B', 'E-1']], B: [] }, spans: { A: [[6 * 86400, 7 * 86400, 'RUN']], B: [[0, 7 * 86400, 'RUN']] } };
+  assert.equal(effectMetrics(res, { eq: 'A' }).days, 1);
+  assert.equal(effectMetrics(res, { eq: 'A' }).perDay.bmN, 1);
+  assert.equal(effectMetrics(res, {}).days, 7);
+});

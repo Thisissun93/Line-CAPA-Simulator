@@ -676,3 +676,29 @@ export function stopSummary(stops, { fromDay = 0, toDay = 0, shift = 'all', offs
   const peakHour = byHour.some((v) => v) ? byHour.indexOf(Math.max(...byHour)) : null;
   return { n, min, byEq: sortMin(byEq), byAlarm: sortMin(byAlarm), byHour, byDay, peakHour };
 }
+
+// 효과 확인용 지표: 한 설비(eq, 빈칸 = 전체)·한 알람(code, 빈칸 = 고장 전체)의 하루당 값. res = analyzeLoss 결과
+export function effectMetrics(res, { eq = '', code = '' } = {}) {
+  if (!res?.stops || !(res.logHours > 0)) throw new Error('분석된 로그가 없습니다.');
+  const eqs = eq ? [eq] : Object.keys(res.stops);
+  if (eq && !res.stops[eq]) throw new Error(`로그에 '${eq}' 설비가 없습니다.`);
+  // 하루당 환산 기간 = 그 설비가 실제로 기록된 시간(늦게 기록을 시작한 설비의 빈 기간을 '고장 없음'으로 세지 않게) · 전체면 로그 기간
+  const covered = eq ? (res.spans?.[eq] || []).reduce((a, [s, t]) => a + Math.max(0, t - s), 0) / 86400 : 0;
+  const days = eq && covered > 0 ? covered : res.logHours / 24;
+  const c = { bmN: 0, bmMin: 0, microN: 0, codeN: 0, codeMin: 0 };
+  const byCode = {};
+  let run = 0; let stop = 0;
+  for (const e of eqs) {
+    for (const [s, t, kind, alarm] of res.stops[e] || []) {
+      if (kind === 'P') continue;
+      const min = (t - s) / 60; const k = String(alarm || '사유 없음').split(' ')[0];
+      if (kind === 'B') { c.bmN++; c.bmMin += min; } else c.microN++;
+      byCode[`${e}|${k}`] = (byCode[`${e}|${k}`] || 0) + 1;
+      if (code && k === code) { c.codeN++; c.codeMin += min; }
+    }
+    for (const [s, t, st] of res.spans?.[e] || []) { if (st === 'RUN') run += t - s; else if (st === 'STOP') stop += t - s; }
+  }
+  if (!code) { c.codeN = c.bmN; c.codeMin = c.bmMin; }
+  const perDay = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v / days]));
+  return { days, counts: c, perDay, avail: run + stop > 0 ? run / (run + stop) : null, mttrMin: c.bmN ? c.bmMin / c.bmN : null, byCode };
+}
