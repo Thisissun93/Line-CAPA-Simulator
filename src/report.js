@@ -1,6 +1,6 @@
 // 회의 안건·요약 자료: 각 화면에서 담은 발견을 담당 조직별로 묶어 회의록 글과 CSV로 만든다(계산·문자열만, 화면 없음).
 export const AGENDA_KEY = 'line-capa-agenda-v1';
-export const STATUS = ['검토', '진행', '완료', '보류'];
+export const STATUS = ['진행', '보류'];
 export const AGENDA_OWNERS = ['생산기술', '공정기술', '설비팀', '제조', '생산관리', '품질'];
 
 const clean = (t, n) => String(t ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, n);
@@ -12,10 +12,10 @@ export function agendaId(src, title) {
   return `a${h.toString(36)}`;
 }
 
-export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '' }, today = '') {
+export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '', type = '' }, today = '') {
   const s = clean(src, 30); const t = clean(title, 160);
   if (!t) throw new Error('안건 제목이 비어 있습니다.');
-  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: '', status: '검토', added: today };
+  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: '', status: '진행', added: today, type: PROCESS[type] ? type : guessType(t, s), stage: 0, history: [] };
 }
 
 export function addItem(list, item) {
@@ -33,7 +33,10 @@ export function parseAgenda(raw) {
     try {
       const it = makeItem(x, typeof x.added === 'string' ? x.added : '');
       it.due = /^\d{4}-\d{2}-\d{2}$/.test(x.due || '') ? x.due : '';
-      it.status = STATUS.includes(x.status) ? x.status : '검토';
+      it.status = STATUS.includes(x.status) ? x.status : '진행';
+      const n = (PROCESS[it.type] || PROCESS.review).stages.length;
+      it.stage = Number.isInteger(x.stage) ? Math.min(n - 1, Math.max(0, x.stage)) : x.status === '완료' ? n - 1 : 0; // 옛 형식('완료') 이어받기
+      it.history = Array.isArray(x.history) ? x.history.filter((h) => h && Number.isInteger(h.stage) && typeof h.date === 'string').slice(-30) : [];
       if (!out.some((y) => y.id === it.id)) out.push(it);
     } catch { /* 빈 제목은 버림 */ }
   }
@@ -55,7 +58,7 @@ export function agendaText(list, { title = 'CAPA 개선 회의', date = '', fact
   if (!list.length) L.push('- (담은 안건 없음)');
   for (const g of groupByOwner(list)) {
     L.push(`[${g.owner}]`);
-    for (const it of g.items) L.push(`- ${it.title}${it.detail ? ` — ${it.detail}` : ''} (출처: ${it.src} · 기한: ${it.due || '미정'} · 상태: ${it.status})`);
+    for (const it of g.items) L.push(`- ${it.title}${it.detail ? ` — ${it.detail}` : ''} (${(PROCESS[it.type] || PROCESS.review).label}: ${stagesOf(it)[it.stage]} ${Math.round(progressOf(it) * 100)} % · 기한: ${it.due || '미정'}${it.status === '보류' ? ' · 보류' : ''} · 출처: ${it.src})`);
   }
   L.push('', '※ 합성 데이터 기반 데모 결과입니다.');
   return L.join('\n');
@@ -64,6 +67,73 @@ export function agendaText(list, { title = 'CAPA 개선 회의', date = '', fact
 // CSV: 엑셀에서 수식으로 실행되지 않게 =,+,-,@ 로 시작하면 앞에 ' 를 붙인다
 const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 export function agendaCsv(list) {
-  const head = ['담당 조직', '안건', '내용', '출처 화면', '기대 효과', '기한', '상태', '담은 날'];
-  return [head, ...list.map((it) => [it.owner, it.title, it.detail, it.src, it.effect, it.due, it.status, it.added])].map((r) => r.map(cell).join(',')).join('\n');
+  const head = ['담당 조직', '안건', '내용', '대책 종류', '현재 단계', '진척[%]', '출처 화면', '확인 지표', '기한', '보류', '담은 날'];
+  return [head, ...list.map((it) => [it.owner, it.title, it.detail, (PROCESS[it.type] || PROCESS.review).label, stagesOf(it)[it.stage], Math.round(progressOf(it) * 100), it.src, it.effect, it.due, it.status === '보류' ? 'Y' : '', it.added])].map((r) => r.map(cell).join(',')).join('\n');
+}
+
+// ---- 진척 관리: 대책 종류마다 단계 ----
+export const PROCESS = {
+  part: { label: '부품·설비 교체', stages: ['사양 검토', '부품 발주', '입고 대기', '입고 완료', '작업 대기', '작업 중', '교체 완료', '모니터링 중', '종료'] },
+  setting: { label: '조건·설정 변경', stages: ['원인 분석', '조건안 작성', 'DOE·검증', '승인(고객·내부)', '적용', '모니터링 중', '종료'] },
+  method: { label: '작업 방법·교육', stages: ['현황 파악', '표준안 작성', '교육', '현장 적용', '정착 확인', '종료'] },
+  repair: { label: '고장 재발 방지', stages: ['원인 분석', '대책 수립', '자재·부품 준비', '조치', '재발 모니터링', '종료'] },
+  review: { label: '검토·결정', stages: ['검토', '결정', '종료'] },
+};
+// 안건 제목·출처로 대책 종류를 처음에 고른다(사용자가 바꿀 수 있음)
+export function guessType(title = '', src = '') {
+  const t = `${title} ${src}`;
+  if (/교체|변경안|후보|설비 추가|이중화|병목 유닛|스태커|디스펜서|센서·비전/.test(t)) return 'part';
+  if (/타이머|조건|레시피|설정|DOE|프로파일/.test(t)) return 'setting';
+  if (/교육|호출|이동|배치|SMED|수행 강화|작업 지침|표준/.test(t)) return 'method';
+  if (/고장|알람|E-\d/.test(t)) return 'repair';
+  return 'review';
+}
+export const stagesOf = (it) => (PROCESS[it.type] || PROCESS.review).stages;
+export function progressOf(it) { const n = stagesOf(it).length; return n > 1 ? Math.min(1, Math.max(0, it.stage) / (n - 1)) : 1; }
+export const isDone = (it) => it.stage >= stagesOf(it).length - 1;
+// 단계 앞/뒤로 옮기고 이력을 남김(dir = +1 | −1)
+export function moveStage(it, dir, date = '') {
+  const n = stagesOf(it).length;
+  const next = Math.min(n - 1, Math.max(0, it.stage + dir));
+  if (next === it.stage) return it;
+  return { ...it, stage: next, history: [...(it.history || []), { stage: next, date }].slice(-30) };
+}
+// 기한까지 남은 날(음수 = 지남). 기한 없으면 null
+export function daysLeft(it, today) {
+  if (!it.due || !today) return null;
+  return Math.round((Date.parse(`${it.due}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
+}
+
+// ---- 왜 CAPA가 부족한가: 원인을 풀면 라인이 얼마나 늘어나나[개/월]로 순위 ----
+// 늘어나는 양 = min(그 원인만 풀었을 때 병목 단계 처리능력, 다음 병목 단계 처리능력, 수요) − 지금 CAPA (라인은 다음 병목·수요에서 막힘)
+// rows = lineCapacity().rows(ctMin[min/개·대], machines, availability, reworkRate, capacity), inner = 설비 안 병목 {unit, ctS, nextS}
+// loss = 로그에서 본 병목 설비 손실 [{label, hPerMonth}] (월 환산), alarm = 가장 큰 고장 {code, n, min}
+export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm = null }) {
+  if (!rows?.length) throw new Error('단계가 없습니다.');
+  const b = rows.reduce((a, x) => (x.capacity < a.capacity ? x : a));
+  const sorted = [...rows].sort((x, y) => x.capacity - y.capacity);
+  const second = sorted[1] || null;
+  const ctS = b.ctMin * 60;
+  const out = [];
+  // 1) 가동률: 설비가 서 있는 시간 때문에 못 만드는 양
+  const availLoss = b.capacity / Math.max(1e-9, b.availability) - b.capacity;
+  if (availLoss > 0) out.push({ key: 'avail', title: `가동률 ${Math.round(b.availability * 100)} %`, lossPerMonth: availLoss, detail: loss.length ? `로그상 가장 큰 손실: ${loss.slice(0, 2).map((l) => `${l.label} ${l.hPerMonth.toFixed(1)} h/월`).join(', ')}` : '서 있는 시간의 원인은 ④ 손실 발굴에서 확인', view: 'loss' });
+  // 2) 설비 안 병목 유닛: 그 유닛만 다음 유닛 수준으로 줄였을 때 늘어나는 양
+  if (inner && inner.nextS > 0 && inner.nextS < ctS) out.push({ key: 'inner', title: `설비 안 병목 유닛 '${inner.unit}'`, lossPerMonth: b.capacity * (ctS / inner.nextS) - b.capacity, detail: `CT ${ctS.toFixed(1)} s 중 이 유닛이 정함 · 다음 유닛은 ${inner.nextS.toFixed(1)} s`, view: 'seq' });
+  // 3) 재작업
+  if (b.reworkRate > 0) out.push({ key: 'rework', title: `재작업 ${(b.reworkRate * 100).toFixed(1)} %`, lossPerMonth: b.capacity * b.reworkRate, detail: '같은 설비를 두 번 쓰는 양', view: 'line' });
+  // 4) 가장 큰 고장 알람(로그)
+  if (alarm && alarm.min > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: ((alarm.minPerMonth ?? alarm.min) * 60 / ctS) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지`, view: 'loss' });
+  const limit = Math.min(second ? second.capacity : Infinity, demand > 0 ? demand : Infinity);
+  for (const o of out) {
+    o.stepGain = o.lossPerMonth; // 병목 단계만 보면 늘어나는 양
+    o.lineGain = Math.max(0, Math.min(b.capacity + o.lossPerMonth, limit) - b.capacity); // 라인 기준
+    o.limitedBy = b.capacity + o.lossPerMonth > limit ? (second && second.capacity <= demand ? second.name : '수요') : '';
+    o.coverShort = demand > b.capacity ? Math.min(1, o.lineGain / (demand - b.capacity)) : null;
+  }
+  out.sort((x, y) => y.lineGain - x.lineGain || y.stepGain - x.stepGain);
+  // 수요를 맞추려면 병목 CT가 얼마여야 하나(가동률·재작업 그대로)
+  const needCtS = demand > 0 ? (b.machines * hours * 3600 * b.availability) / (demand * (1 + b.reworkRate)) : null;
+  return { bottleneck: b.name, capacity: b.capacity, shortfall: Math.max(0, demand - b.capacity), ctS, needCtS, top: out.slice(0, 3), all: out,
+    next: second ? { name: second.name, capacity: second.capacity, headroom: second.capacity - b.capacity } : null };
 }
