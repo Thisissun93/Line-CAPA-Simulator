@@ -137,7 +137,7 @@ export function dumbbell(rows, { width = 760, labelW = 270 } = {}) {
 const TL_GROUP = { R: 'G', Y: 'G', M: 'G', B: 'B', P: 'P', S: 'S', K: 'K', O: 'O', U: 'O', '.': '.' };
 export const TL_COLOR = { G: '#22c55e', B: '#dc2626', P: '#7c3aed', S: '#94a3b8', K: '#cbd5e1', O: '#e2e8f0', '.': '#ffffff' };
 export const TL_LABEL = { G: '가동', B: '고장', P: '계획 정지(PM·모델 교체)', S: '자재 대기', K: '배출 대기', O: '기타·원인 미확인 대기' };
-export function stateTimeline(bands, stops, { fromMin, toMin, offsetS = 0, width = 980, labelW = 110, rightW = 90 } = {}) {
+export function stateTimeline(bands, stops, { fromMin, toMin, offsetS = 0, avail = {}, width = 980, labelW = 110, rightW = 90 } = {}) {
   const eqs = Object.keys(bands);
   const rowH = 46; const plotW = width - labelW - rightW;
   const span = toMin - fromMin;
@@ -147,11 +147,10 @@ export function stateTimeline(bands, stops, { fromMin, toMin, offsetS = 0, width
     const s = bands[eq];
     const y = 22 + i * rowH;
     p.push(`<text x="${labelW - 8}" y="${y + 15}" text-anchor="end" dominant-baseline="middle" font-size="13" font-weight="600" fill="#0f172a">${esc(eq)}</text>`);
-    let k = fromMin; let run = 0; let known = 0;
+    let k = fromMin;
     while (k < toMin) {
       const g = TL_GROUP[s[k] ?? '.'] || 'O';
       let j = k; while (j < toMin && (TL_GROUP[s[j] ?? '.'] || 'O') === g) j++;
-      if (g !== '.') { known += j - k; if (g === 'G') run += j - k; }
       p.push(`<rect x="${xOf(k)}" y="${y + 6}" width="${Math.max(0.6, xOf(j) - xOf(k))}" height="18" fill="${TL_COLOR[g]}"><title>${esc(eq)} ${hm(k)}~${hm(j)} (${j - k} min) · ${TL_LABEL[g] || '기록 없음'}</title></rect>`);
       k = j;
     }
@@ -172,7 +171,7 @@ export function stateTimeline(bands, stops, { fromMin, toMin, offsetS = 0, width
         p.push(`<text x="${(xOf(Math.max(ma, fromMin)) + xOf(Math.min(mb, toMin))) / 2}" y="${y + 43}" text-anchor="middle" font-size="10" fill="#b91c1c">${esc(code)} ${Math.round(mb - ma)}분</text>`);
       }
     }
-    p.push(`<text x="${width - rightW + 8}" y="${y + 15}" dominant-baseline="middle" font-size="13" font-weight="700" fill="${known && run / known < 0.8 ? '#b91c1c' : '#15803d'}">가동 ${known ? Math.round((run / known) * 100) : '–'}%</text>`);
+    p.push(`<text x="${width - rightW + 8}" y="${y + 15}" dominant-baseline="middle" font-size="13" font-weight="700" fill="${avail[eq] != null && avail[eq] < 0.8 ? '#b91c1c' : '#15803d'}">가동 ${avail[eq] != null ? Math.round(avail[eq] * 100) : '–'}%</text>`);
   });
   const stepH = span > 900 ? 120 : 60;
   for (let m = Math.ceil(fromMin / stepH) * stepH; m <= toMin; m += stepH) {
@@ -184,7 +183,7 @@ function hm(m) { const d = Math.floor(m / 1440); const h = Math.floor((m % 1440)
 
 // 타이머 표(차트형): 설비별로 묶고, 한 줄 = 설정값 막대(s) 위에 실제 최대·남길 여유·줄일 폭을 겹쳐 그린다.
 // rows = [{ label, setpoint, max, keep, reduce, ctGain, tag }] (같은 그룹 안에서 같은 축)
-export function timerBars(groups, { width = 980, labelW = 230, rightW = 230 } = {}) {
+export function timerBars(groups, { width = 980, labelW = 200, rightW = 300 } = {}) {
   const plotW = width - labelW - rightW;
   const rowH = 28;
   const p = [];
@@ -203,7 +202,7 @@ export function timerBars(groups, { width = 980, labelW = 230, rightW = 230 } = 
         p.push(`<rect x="${xk}" y="${y + 6}" width="${Math.max(0, xs - xk)}" height="${rowH - 12}" fill="#22c55e"><title>줄일 수 있는 폭 ${r.reduce.toFixed(2)} s</title></rect>`);
       } else if (r.max > r.setpoint) p.push(`<rect x="${xs}" y="${y + 6}" width="4" height="${rowH - 12}" fill="#dc2626"><title>실제가 설정값보다 김(${r.max.toFixed(3)} s)</title></rect>`);
       p.push(`<text x="${xs + 6}" y="${y + rowH / 2}" dominant-baseline="middle" font-size="11" fill="#475569">${r.setpoint} s</text>`);
-      p.push(`<text x="${width - rightW + 40}" y="${y + rowH / 2}" dominant-baseline="middle" font-size="12" font-weight="700" fill="${r.ctGain > 0 ? '#15803d' : '#64748b'}">${esc(r.tag)}</text>`);
+      p.push(`<text x="${width - rightW + 44}" y="${y + rowH / 2}" dominant-baseline="middle" font-size="12" font-weight="700" fill="${r.ctGain > 0 ? '#15803d' : '#64748b'}">${esc(r.tag)}</text>`);
       y += rowH;
     }
     y += 8;

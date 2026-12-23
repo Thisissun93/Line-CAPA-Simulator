@@ -255,3 +255,12 @@ test('합성 로그 기간은 정확히 관측 기간(7일 = 168 h)', () => {
   const r = analyzeLoss({ csv: SAMPLE.csv, line: LOG_LINE });
   close(r.logHours, 168, 1e-9);
 });
+
+test('구간 가동률은 실제 상태 시간으로 계산(짧은 정지도 비가동으로 셈)', async () => {
+  const { runShare } = await import('../src/statelog.js');
+  const spans = [[0, 60, 'RUN'], [60, 120, 'STOP'], [120, 180, 'IDLE']];
+  assert.equal(runShare(spans, 0, 120), 0.5);
+  assert.equal(runShare(spans, 30, 90), 0.5);
+  assert.equal(runShare(spans, 0, 180), 1 / 3);
+  assert.equal(runShare(spans, 500, 600), null);
+});

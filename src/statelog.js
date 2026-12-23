@@ -608,6 +608,7 @@ export function analyzeLoss({ csv, timerCsv = '', line = [], procAlarms = [], th
     skills: skillMatrix(mt), owners: om, timers: timerMargins(tl.rows, { names: timerNames }),
     bands: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, minuteBands(iv, endT, th, offsetS)])), offsetS,
     stops: stopMarks(byEq, th),
+    spans: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, iv.map((it) => [it.start, it.end, it.state])])),
   };
 }
 
@@ -628,4 +629,15 @@ export function stopMarks(byEq, thresholdS) {
     out[eq] = iv.filter((it) => it.state === 'STOP').map((it) => [it.start, it.end, it.reason === 'PM' || it.reason === 'SETUP' ? 'P' : it.end - it.start < thresholdS ? 'M' : 'B', it.alarm || it.reason || '']);
   }
   return out;
+}
+
+// 구간 가동률: 실제 상태 구간을 [aS, bS)로 잘라 RUN 시간 ÷ 기록된 시간(분 막대는 보기용이라 비율 계산에 쓰지 않는다)
+export function runShare(spans, aS, bS) {
+  let run = 0; let known = 0;
+  for (const [s, e, st] of spans || []) {
+    const d = Math.min(e, bS) - Math.max(s, aS);
+    if (d <= 0) continue;
+    known += d; if (st === 'RUN') run += d;
+  }
+  return known > 0 ? run / known : null;
 }

@@ -7,7 +7,7 @@ import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRe
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
 import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
-import { LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
+import { runShare, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
 import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, TL_COLOR, TL_LABEL } from './charts.js';
 
 const KB_KEY = 'lcs.kb.v1'; // state 초기화(loadKb)보다 먼저 선언해야 한다
@@ -1259,7 +1259,7 @@ function renderLoss() {
       <div class="head"><h2>상태 타임라인</h2>
         <div class="seg" role="group" aria-label="일차">${Array.from({ length: days }, (_, d) => `<button type="button" data-day="${d}" aria-pressed="${L.day === d}">${d + 1}일차</button>`).join('')}</div>
         <div class="seg" role="group" aria-label="구간">${[['day', '하루'], ['dayShift', '주간 8~20시'], ['night', '야간 20~익일 8시']].map(([k, t]) => `<button type="button" data-range="${k}" aria-pressed="${L.range === k}">${t}</button>`).join('')}</div></div>
-      ${(() => { const d = Math.min(L.day, days - 1) * 1440; const [a, b] = L.range === 'dayShift' ? [d + 480, d + 1200] : L.range === 'night' ? [d + 1200, d + 1920] : [d, d + 1440]; return stateTimeline(r.bands, r.stops, { fromMin: a, toMin: b, offsetS: r.offsetS || 0 }); })()}
+      ${(() => { const d = Math.min(L.day, days - 1) * 1440; const [a, b] = L.range === 'dayShift' ? [d + 480, d + 1200] : L.range === 'night' ? [d + 1200, d + 1920] : [d, d + 1440]; const off = r.offsetS || 0; const avail = Object.fromEntries(Object.keys(r.bands).map((eq) => [eq, runShare(r.spans[eq], a * 60 - off, b * 60 - off)])); return stateTimeline(r.bands, r.stops, { fromMin: a, toMin: b, offsetS: off, avail }); })()}
       ${legend([...Object.entries(TL_LABEL).map(([k, v]) => [v, TL_COLOR[k]]), ['막대 위 노란 띠 = 황색(경고 중 가동)', '#eab308'], ['막대 아래 주황 눈금 = 짧은 정지 1회', '#f97316']])}
     </section>
 
@@ -1310,7 +1310,7 @@ function renderLoss() {
           const e = effOf(eq);
           return { eq, best: rows[0].ctGainS, title: eq, sub: e ? `설비 CT ${f1(e.before)} → ${f1(e.all)} s/개 (모두 줄였을 때)` : rows[0].ctBefore == null ? '동작 Sequence 없음 · CT 계산 불가' : `설비 CT ${f1(rows[0].ctBefore)} s/개 · CT 줄일 항목 없음`,
             rows: rows.map((t) => ({ label: t.name || t.step, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS,
-              ctGain: t.ctGainS >= 0.005 ? t.ctGainS : 0, tag: t.safety ? '안전 항목 · 줄이지 않음' : !t.classified ? '분류 필요(name 열)' : !t.match ? '설정값 ≠ 동작 시간 · CT 계산 제외' : t.reduceS > 0 ? `${t.setpointS} → ${(t.setpointS - t.reduceS).toFixed(2)} s · ${t.ctGainS >= 0.005 ? `CT −${t.ctGainS.toFixed(2)} s${t.quality ? ' · DOE 검증' : ''}` : 'CT 영향 없음(병목 밖)'}` : '여유 없음(실제 ≈ 설정값)' })) };
+              ctGain: t.ctGainS >= 0.005 ? t.ctGainS : 0, tag: t.safety ? '안전 항목 · 줄이지 않음' : !t.classified ? '분류 필요(name 열)' : (t.quality && t.reduceS > 0 ? 'DOE 검증 필요 · ' : '') + (!t.match ? '설정값 ≠ 동작 시간 · CT 계산 제외' : t.reduceS > 0 ? `${t.setpointS} → ${(t.setpointS - t.reduceS).toFixed(2)} s · ${t.ctGainS >= 0.005 ? `CT −${t.ctGainS.toFixed(2)} s` : 'CT 영향 없음(병목 밖)'}` : '여유 없음(실제 ≈ 설정값)') })) };
         }).sort((a, b) => b.best - a.best);
         return timerBars(groups);
       })()}
