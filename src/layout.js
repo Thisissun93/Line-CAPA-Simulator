@@ -180,3 +180,27 @@ export function simCompare(stepsA, stepsB, { hours, warmupHours = 72, reps = 5, 
   const b = simulateLine(stepsB, { hours, warmupHours, reps, seed });
   return { a: a.throughput, b: b.throughput, aBn: a.bottleneck, bBn: b.bottleneck, diff: meanCi(b.runs.map((v, k) => v - a.runs[k])), aLeadH: a.avgLeadH, bLeadH: b.avgLeadH };
 }
+
+// 타이머 여유값을 동작 시간에 넣었을 때 설비 CT[s/개] 변화. timers = statelog.timerMargins 결과,
+// machines = [{ eq, model }]. safe = 품질 영향 표시가 없는 것만, all = 검증 필요 항목까지 포함.
+export function timerCtEffect(timers, machines, models) {
+  return machines.map(({ eq, model }) => {
+    const m = models.find((x) => x.id === model);
+    if (!m || m.kind !== 'sequence') return null;
+    const steps = modelSteps(models, model);
+    const ids = new Set(steps.map((s) => s.step));
+    // 올린 타이머 설정값이 동작 Sequence 시간과 다르면 기준이 달라 CT 효과를 낼 수 없다 → 빼고 건수만 알린다
+    const cand = timers.filter((t) => t.eq === eq && ids.has(t.step) && t.reduceS > 0);
+    const same = (t) => Math.abs(t.setpointS - steps.find((s) => s.step === t.step).timeS) <= 1e-6 * Math.max(1, t.setpointS);
+    const mine = cand.filter(same);
+    const mismatch = cand.length - mine.length;
+    if (!mine.length) return mismatch ? { eq, model, before: null, safe: null, all: null, items: 0, mismatch } : null;
+    const opt = { pipeline: modelPipeline(models, m) };
+    const timeOf = (id) => steps.find((s) => s.step === id).timeS;
+    const ov = (list) => Object.fromEntries(list.map((t) => [t.step, Math.max(1e-6, timeOf(t.step) - t.reduceS)]));
+    const before = analyzeSequence(steps, {}, opt).ctS;
+    const safe = analyzeSequence(steps, ov(mine.filter((t) => !t.quality)), opt).ctS;
+    const all = analyzeSequence(steps, ov(mine), opt).ctS;
+    return { eq, model, before, safe, all, items: mine.length, mismatch };
+  }).filter(Boolean);
+}
