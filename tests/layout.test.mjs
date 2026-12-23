@@ -172,3 +172,18 @@ test('설비 추가 구매가(priceM)는 교체 투자비(costM)와 별개: 현�
   const back = compareSwap({ cell: cell('L3'), slots: SLOTS, models: MODELS, before: { ...DEFAULT_SELECTION, AOI: 'AOI-B' }, after: DEFAULT_SELECTION, hours: HOURS });
   assert.equal(back.costM, 0);
 });
+
+test('타이머 하나씩 CT 효과: 병목 유닛 타이머만 CT를 줄이고, 설정값이 다르면 제외, Sequence 없는 설비도 목록에 남음', async () => {
+  const { timerItemEffects, modelSteps } = await import('../src/layout.js');
+  const { MODELS, LOG_MACHINES } = await import('../src/presets.js');
+  const hdl = LOG_MACHINES.find((m) => (modelSteps(MODELS, m.model) || []).length > 20);
+  const steps = modelSteps(MODELS, hdl.model);
+  const timers = steps.slice(0, 6).map((s) => ({ eq: hdl.eq, step: s.step, setpointS: s.timeS, reduceS: s.timeS * 0.5 }));
+  timers.push({ eq: hdl.eq, step: steps[0].step + 'X', setpointS: 1, reduceS: 0.5 });
+  timers.push({ eq: '없는 설비', step: 'Z1', setpointS: 2, reduceS: 1 });
+  const out = timerItemEffects(timers, LOG_MACHINES, MODELS);
+  assert.equal(out.length, timers.length);
+  for (const t of out) { assert.ok(t.ctGainS >= 0); assert.ok(t.ctGainS <= t.reduceS + 1e-9); }
+  assert.equal(out.find((t) => t.eq === '없는 설비').ctBefore, null);
+  assert.equal(out.find((t) => t.step.endsWith('X')).ctGainS, 0);
+});
