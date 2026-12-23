@@ -2,9 +2,9 @@
 import { simulateLine, bufferSweep } from './linesim.js';
 import { evaluateOptions } from './invest.js';
 import { simCompare } from './layout.js';
-import { lossSample, lossAnalyze } from './lossjobs.js';
+import { lossSample, lossAnalyze, convertJob, rawSample, afterSample } from './lossjobs.js';
 
-const JOBS = { line: simulateLine, sweep: bufferSweep, invest: evaluateOptions, swap: simCompare, lossSample, lossAnalyze };
+const JOBS = { line: simulateLine, sweep: bufferSweep, invest: evaluateOptions, swap: simCompare, lossSample, lossAnalyze, convertJob, rawSample, afterSample };
 
 self.onmessage = (e) => {
   const { id, kind, args } = e.data;

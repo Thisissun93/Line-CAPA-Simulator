@@ -226,3 +226,21 @@ export function columns(vals, labels, { width = 980, height = 150, unit = '건',
   p.push(`<text x="4" y="14" font-size="10" fill="#64748b">[${esc(unit)}]</text>`);
   return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img">${p.join('')}</svg>`;
 }
+
+// 산점도(투자비 vs 월 이익): pts = [{ x, y, key, frontier, hi, title }], vline = { v, label } 예산선
+export function scatter(pts, { width = 1000, height = 330, xUnit = '', yUnit = '', vline = null } = {}) {
+  const L = 70; const B = 40; const T = 14; const R = 20;
+  const xs = pts.map((p) => p.x); const ys = pts.map((p) => p.y);
+  const xM = Math.max(1, ...xs, vline?.v ?? 0) * 1.05; const yMin = Math.min(0, ...ys); const yM = Math.max(1e-9, ...ys) * 1.1;
+  const X = (v) => L + (v / xM) * (width - L - R); const Y = (v) => T + (1 - (v - yMin) / (yM - yMin)) * (height - T - B);
+  const p = [];
+  const nice = (m) => { const e = 10 ** Math.floor(Math.log10(m)); return [1, 2, 5, 10].map((k) => k * e).find((k) => m / k <= 6); };
+  const xs0 = nice(xM); for (let v = 0; v <= xM; v += xs0) p.push(`<line x1="${X(v)}" y1="${T}" x2="${X(v)}" y2="${height - B}" stroke="#f1f5f9"/><text x="${X(v)}" y="${height - B + 16}" text-anchor="middle" font-size="11" fill="#64748b">${Math.round(v).toLocaleString('ko-KR')}</text>`);
+  const ys0 = nice(yM - yMin); for (let v = Math.ceil(yMin / ys0) * ys0; v <= yM; v += ys0) p.push(`<line x1="${L}" y1="${Y(v)}" x2="${width - R}" y2="${Y(v)}" stroke="#f1f5f9"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="11" fill="#64748b">${(+v.toFixed(1)).toLocaleString('ko-KR')}</text>`);
+  p.push(`<text x="${(L + width - R) / 2}" y="${height - 6}" text-anchor="middle" font-size="12" fill="#334155">${esc(xUnit)}</text><text x="14" y="${(T + height - B) / 2}" transform="rotate(-90 14 ${(T + height - B) / 2})" text-anchor="middle" font-size="12" fill="#334155">${esc(yUnit)}</text>`);
+  const fr = pts.filter((q) => q.frontier).sort((a, b) => a.x - b.x);
+  if (fr.length > 1) p.push(`<polyline points="${fr.map((q) => `${X(q.x)},${Y(q.y)}`).join(' ')}" fill="none" stroke="#16a34a" stroke-width="2"/>`);
+  if (vline) p.push(`<line x1="${X(vline.v)}" y1="${T}" x2="${X(vline.v)}" y2="${height - B}" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3"/><text x="${X(vline.v) + 4}" y="${T + 12}" font-size="12" fill="#dc2626">${esc(vline.label)}</text>`);
+  for (const q of pts) p.push(`<circle cx="${X(q.x)}" cy="${Y(q.y)}" r="${q.hi ? 8 : q.frontier ? 6 : 4}" fill="${q.hi ? '#1d4ed8' : q.frontier ? '#16a34a' : '#cbd5e1'}" stroke="#fff" stroke-width="1.5" ${q.key != null ? `data-combo="${esc(q.key)}" style="cursor:pointer"` : ''}><title>${esc(q.title || '')}</title></circle>${q.label ? `<text x="${X(q.x) + 10}" y="${Y(q.y) - 8}" font-size="12" font-weight="700" fill="#1d4ed8">${esc(q.label)}</text>` : ''}`);
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="투자비와 월 이익 증가">${p.join('')}</svg>`;
+}

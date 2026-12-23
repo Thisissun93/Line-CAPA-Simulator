@@ -12,12 +12,19 @@ export function agendaId(src, title) {
   return `a${h.toString(36)}`;
 }
 
-export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '', type = '' }, today = '') {
+export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '', type = '', target = null, baseline = null }, today = '') {
   const s = clean(src, 30); const t = clean(title, 160);
   if (!t) throw new Error('안건 제목이 비어 있습니다.');
-  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: '', status: '진행', added: today, type: PROCESS[type] ? type : guessType(t, s), stage: 0, history: [] };
+  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: '', status: '진행', added: today, type: PROCESS[type] ? type : guessType(t, s), stage: 0, history: [], ...effectFields(target, baseline, null) };
 }
 
+// 효과 확인 대상(설비·알람)과 기준(담을 때)·적용 후 지표
+function effectFields(target, baseline, after) {
+  if (!target || typeof target !== 'object') return {};
+  const tg = { eq: clean(target.eq, 40), code: clean(target.code, 20) };
+  const snap = (x) => (x && cleanMetrics(x.m) ? { m: cleanMetrics(x.m), src: clean(x.src, 80), date: clean(x.date, 10) } : null);
+  return { target: tg, baseline: snap(baseline), after: snap(after) };
+}
 export function addItem(list, item) {
   return list.some((x) => x.id === item.id) ? list : [...list, item];
 }
@@ -37,6 +44,7 @@ export function parseAgenda(raw) {
       const n = (PROCESS[it.type] || PROCESS.review).stages.length;
       it.stage = Number.isInteger(x.stage) ? Math.min(n - 1, Math.max(0, x.stage)) : x.status === '완료' ? n - 1 : 0; // 옛 형식('완료') 이어받기
       it.history = Array.isArray(x.history) ? x.history.filter((h) => h && Number.isInteger(h.stage) && typeof h.date === 'string').map((h) => ({ stage: h.stage, date: h.date.slice(0, 10), label: typeof h.label === 'string' ? h.label.slice(0, 80) : '' })).slice(-30) : [];
+      Object.assign(it, effectFields(x.target, x.baseline, x.after));
       if (!out.some((y) => y.id === it.id)) out.push(it);
     } catch { /* 빈 제목은 버림 */ }
   }
@@ -132,7 +140,7 @@ export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm =
   // 4) 가장 큰 고장 알람(로그)
   // 되찾을 수 있는 정지 시간은 지금 가동률로 남아 있는 비가동 시간[min/월]까지만(로그와 화면 가동률이 다를 수 있음)
   const alarmMin = alarm ? Math.min(alarm.minPerMonth ?? alarm.min, Math.max(0, 1 - b.availability) * hours * 60) : 0;
-  if (alarm && alarmMin > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: ((alarmMin * 60) / ctS / (1 + b.reworkRate)) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지${alarmMin < (alarm.minPerMonth ?? alarm.min) ? ` (지금 가동률로 남은 비가동 ${alarmMin.toFixed(0)} min까지만 셈)` : ''}`, view: 'loss' });
+  if (alarm && alarmMin > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: ((alarmMin * 60) / ctS / (1 + b.reworkRate)) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지${alarmMin < (alarm.minPerMonth ?? alarm.min) ? ` (지금 가동률로 남은 비가동 ${alarmMin.toFixed(0)} min까지만 셈)` : ''}`, view: 'loss', code: alarm.code });
   const limit = Math.min(second ? second.capacity : Infinity, Number.isFinite(demand) && demand >= 0 ? demand : Infinity); // 수요 0도 한도
   for (const o of out) {
     o.stepGain = o.lossPerMonth; // 병목 단계만 보면 늘어나는 양
@@ -145,4 +153,33 @@ export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm =
   const needCtS = demand > 0 ? (b.machines * hours * 3600 * b.availability) / (demand * (1 + b.reworkRate)) : null;
   return { bottleneck: b.name, capacity: b.capacity, shortfall: Math.max(0, demand - b.capacity), ctS, needCtS, top: out.slice(0, 3), all: out,
     next: second ? { name: second.name, capacity: second.capacity, headroom: second.capacity - b.capacity } : null };
+}
+
+// ---- 개선 효과 다시 재기: 적용 전/후 건수 비교(건수 = 포아송으로 보고 비율의 95 % 신뢰구간) ----
+// before·after = effectMetrics 결과. 판정: 구간 상한 < 1 → 효과 있음 · 하한 > 1 → 나빠짐 · 그 밖 → 아직 판단 어려움
+export function compareEffect(before, after, key = 'codeN') {
+  const n1 = before.counts[key]; const n2 = after.counts[key];
+  const r1 = n1 / before.days; const r2 = n2 / after.days;
+  const change = r1 > 0 ? r2 / r1 - 1 : null;
+  let lo = null; let hi = null; let verdict = '해당 없음';
+  if (n1 + n2 > 0) {
+    const a = n1 || 0.5; const b = n2 || 0.5; // 0건 보정
+    const lr = Math.log((b / after.days) / (a / before.days)); const se = Math.sqrt(1 / a + 1 / b);
+    lo = Math.exp(lr - 1.96 * se); hi = Math.exp(lr + 1.96 * se);
+    verdict = hi < 1 ? '효과 있음' : lo > 1 ? '나빠짐' : '아직 판단 어려움';
+  }
+  // 절반으로 줄었을 때 효과 있음으로 판정하려면 적용 후 며칠이 필요한가(기준 건수 그대로)
+  let needDays = null;
+  const room = (Math.log(2) / 1.96) ** 2 - 1 / Math.max(n1, 0.5);
+  if (r1 > 0 && room > 0) needDays = Math.ceil((1 / room) / (r1 * 0.5));
+  // 부작용: 다른 알람이 1.5배 넘게 늘고 적용 후 3건 이상
+  const side = Object.entries(after.byCode || {}).map(([k, n]) => ({ key: k, after: n / after.days, before: (before.byCode?.[k] || 0) / before.days, n }))
+    .filter((x) => x.n >= 3 && x.after > Math.max(x.before * 1.5, 1e-9)).sort((x, y) => y.after - x.after).slice(0, 3);
+  return { key, before: r1, after: r2, change, lo, hi, verdict, needDays, side };
+}
+// 저장 값 검증용: 지표 객체에서 숫자만 남긴다
+export function cleanMetrics(m) {
+  if (!m || typeof m !== 'object' || !(m.days > 0)) return null;
+  const num = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => Number.isFinite(v)).slice(0, 200));
+  return { days: m.days, counts: num(m.counts), perDay: num(m.perDay), avail: Number.isFinite(m.avail) ? m.avail : null, mttrMin: Number.isFinite(m.mttrMin) ? m.mttrMin : null, byCode: num(m.byCode) };
 }
