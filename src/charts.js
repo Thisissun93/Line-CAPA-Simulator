@@ -83,8 +83,8 @@ export function heatmap(heat, { width = 760, label = '건' } = {}) {
 }
 
 // 분 단위 상태 띠: bands = { 설비: 'RRYMB…' }, day = 0~ (1440분씩)
-export const BAND_COLOR = { R: '#16a34a', Y: '#facc15', M: '#f97316', B: '#dc2626', P: '#7c3aed', S: '#94a3b8', K: '#c4b5fd', O: '#e2e8f0' };
-export const BAND_LABEL = { R: '가동', Y: '경고 중 가동(황색)', M: '짧은 정지', B: '고장', P: '계획 정지', S: '자재 대기', K: '배출 대기', O: '기타 대기' };
+export const BAND_COLOR = { '.': '#ffffff', R: '#16a34a', Y: '#facc15', M: '#f97316', B: '#dc2626', P: '#7c3aed', S: '#94a3b8', K: '#c4b5fd', O: '#e2e8f0' };
+export const BAND_LABEL = { '.': '기록 없음', R: '가동', Y: '경고 중 가동(황색)', M: '짧은 정지', B: '고장', P: '계획 정지', S: '자재 대기', K: '배출 대기', O: '기타 대기' };
 export function stateBands(bands, day, { width = 760, labelW = 110 } = {}) {
   const eqs = Object.keys(bands);
   const rowH = 24; const plotW = width - labelW - 10;

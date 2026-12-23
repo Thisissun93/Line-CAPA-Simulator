@@ -653,7 +653,7 @@ function conclusionBar() {
   } catch { /* 비가동 오류는 해당 화면에서 */ }
   if (state.loss.res) {
     const o = groupOwners(state.loss.res.owners.buckets, state.loss.ownerOf)[0];
-    chips.push(['loss', '손실 발굴', `가장 큰 손실 담당 <strong>${esc(o.owner)}</strong> ${f1(o.h * state.loss.res.monthFactor)} h/월`]);
+    chips.push(['loss', '손실 발굴', `가장 큰 손실 담당 <strong>${esc(o.owner)}</strong> ${f1(o.h * state.hours / state.loss.res.logHours)} h/월`]);
   }
   return `<nav class="concl" aria-label="CAPA 결론 요약">${chips.map(([v, k, t]) => `<button type="button" data-cv="${v}" class="${state.capaView === v ? 'on' : ''}"><span class="k">${k}</span><span>${t}</span></button>`).join('')}</nav>`;
 }
@@ -1166,7 +1166,7 @@ function renderLoss() {
   const L = state.loss;
   if (!L.res && !L.busy && !L.err) { runLoss('lossSample'); return; }
   const r = L.res;
-  const mf = r ? r.monthFactor : 1;
+  const mf = r ? state.hours / r.logHours : 1; // 월 환산은 지금 월 가동 시간으로(분석 후 바꿔도 맞게)
   let body = '';
   if (r) {
     const owners = groupOwners(r.owners.buckets, L.ownerOf);
@@ -1178,7 +1178,7 @@ function renderLoss() {
     const bn = r.bottleneck;
     const bnTop = bn ? [...bn.shares].sort((a, b) => b.total - a.total)[0] : null;
     const eqSel = r.equipment.find((e) => e.eq === L.eq) || r.equipment[0];
-    const days = Math.max(1, Math.ceil(r.logHours / 24));
+    const days = Math.max(1, Math.ceil((r.logHours * 3600 + (r.offsetS || 0)) / 86400)); // 로그 시작 시각 반영
     body = `
     <div class="kpis">
       ${kpi('가장 큰 손실 담당', esc(top.owner), `${f1(top.h * mf)} h/월 · 전체 손실의 ${pct(top.h / Math.max(1e-9, owners.reduce((a, o) => a + o.h, 0)))}`)}
@@ -1206,12 +1206,12 @@ function renderLoss() {
         <div class="seg" role="group" aria-label="일차">${Array.from({ length: days }, (_, d) => `<button type="button" data-day="${d}" aria-pressed="${L.day === d}">${d + 1}일차</button>`).join('')}</div>
         <span class="muted">점선 = 교대(8시·20시) · 막대에 마우스를 올리면 시각·상태</span></div>
       ${stateBands(r.bands, Math.min(L.day, days - 1))}
-      ${legend(Object.entries(BAND_LABEL).map(([k, v]) => [v, BAND_COLOR[k]]))}
+      ${legend(Object.entries(BAND_LABEL).filter(([k]) => k !== '.').map(([k, v]) => [v, BAND_COLOR[k]]))}
     </section>
 
     ${bn ? `<section class="card" aria-label="순간 병목">
       <div class="head"><h2>순간 병목 · 병목은 시간마다 옮겨 다닙니다</h2><span class="muted">라인 3 · 1칸 = 1 h · 가장 오래 쉬지 않고 일한 설비 = 그 순간의 병목</span></div>
-      ${hourStrip(bn.hourly, eqColor)}
+      ${hourStrip([...Array(Math.floor((r.offsetS || 0) / 3600)).fill(null), ...bn.hourly], eqColor)}
       ${hbars(bn.shares.map((s) => ({ label: s.eq, segs: [{ v: s.sole * 100, color: eqColor(s.eq), name: '단독 병목' }, { v: s.shifting * 100, color: '#cbd5e1', name: '병목 이동 중' }] })), { unit: '%', max: 100, labelW: 110, valueText: (row, t) => `병목 ${f1(t)}%` })}
       ${legend([...bn.shares.map((s) => [s.eq, eqColor(s.eq)]), ['병목 이동 중(두 설비가 겹침)', '#cbd5e1']])}
       <p class="concl1">개선 1순위: <strong>${esc(bnTop.eq)}</strong> (시간의 ${pct(bnTop.total)}가 병목) · 정적 계산 병목과 다르면 그 시간대를 타임라인에서 확인</p>
@@ -1247,7 +1247,7 @@ function renderLoss() {
 
     <section class="card" aria-label="타이머 여유값">
       <div class="head"><h2>타이머 여유값 · 시운전 때 넉넉히 잡은 대기 시간</h2><span class="muted">○ 설정값(= 100 %) · ● 실제 최대 · 초록 = 줄일 수 있는 폭(실제 최대 × 1.2는 남김)</span></div>
-      ${r.timers.length ? dumbbell(r.timers.map((t) => ({ label: `${t.eq} · ${t.name || t.step}`, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS, text: t.safety ? '안전 항목 제외' : t.reduceS > 0 ? `−${t.reduceS.toFixed(2)} s${t.quality ? ' · DOE 검증 필요' : ''}` : '여유 없음' }))) : '<p class="muted">타이머 로그가 없습니다.</p>'}
+      ${r.timers.length ? dumbbell(r.timers.map((t) => ({ label: `${t.eq} · ${t.name || t.step}`, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS, text: t.safety ? '안전 항목 제외' : !t.classified ? '분류 필요(name 열에 동작 이름)' : t.reduceS > 0 ? `−${t.reduceS.toFixed(2)} s${t.quality ? ' · DOE 검증 필요' : ''}` : '여유 없음' }))) : '<p class="muted">타이머 로그가 없습니다.</p>'}
       ${eff.length ? `<strong class="sub">설비 CT[s/개] · 전 = 현재, 후 = 검증 필요 항목까지 줄였을 때(괄호 안 = 품질 영향 없는 항목만)</strong>${beforeAfter(eff.map((x) => ({ label: `${x.eq} (${f1(x.safe)} s)`, a: x.before, b: x.all })), { unit: 's/개', lowerIsBetter: true, labelW: 190 })}<p class="muted" style="margin:0">CT가 줄지 않는 설비는 줄인 타이머가 병목 유닛·임계 경로 밖에 있는 경우입니다. 품질 영향(안정·판분리·건조 등) 표시 항목은 DOE 검증과 고객 변경 승인 확인 후 적용합니다.</p>` : ''}
     </section>`;
   }

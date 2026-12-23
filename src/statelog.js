@@ -182,7 +182,7 @@ export function otsuThreshold(durS, { minS = 60, maxS = 600, fallbackS = 300, mi
 const unplanned = (it) => it.state === 'STOP' && it.reason !== 'PM' && it.reason !== 'SETUP';
 
 // 설비별 시간 구성[h]과 짧은 정지 집계
-export function analyzeStates(byEq, { thresholdS = null, procAlarms = [] } = {}) {
+export function analyzeStates(byEq, { thresholdS = null, procAlarms = [], offsetS = 0 } = {}) {
   const allStops = [];
   for (const iv of byEq.values()) for (const it of iv) if (unplanned(it)) allStops.push(it.end - it.start);
   const th = thresholdS ? { thresholdS, auto: false, reason: '사용자 지정' } : otsuThreshold(allStops);
@@ -191,7 +191,7 @@ export function analyzeStates(byEq, { thresholdS = null, procAlarms = [] } = {})
   for (const [eq, iv] of byEq) {
     const h = { run: 0, warn: 0, micro: 0, bm: 0, pm: 0, setup: 0, starved: 0, blocked: 0, idle_other: 0 };
     const pareto = new Map();
-    const heat = Array.from({ length: 7 }, () => new Array(24).fill(0)); // [일차][시] 짧은 정지 횟수
+    const heat = Array.from({ length: 8 }, () => new Array(24).fill(0)); // [일차][시] 짧은 정지 횟수(시작 시각이 0시가 아니면 8일차까지)
     let microN = 0; let microProcH = 0;
     for (const it of iv) {
       const d = (it.end - it.start) / 3600;
@@ -204,8 +204,8 @@ export function analyzeStates(byEq, { thresholdS = null, procAlarms = [] } = {})
         if (procSet.has(it.alarm)) microProcH += d;
         const p = pareto.get(it.alarm || '(코드 없음)') || { code: it.alarm || '(코드 없음)', n: 0, h: 0 };
         p.n++; p.h += d; pareto.set(p.code, p);
-        const day = Math.floor(it.start / 86400); const hour = Math.floor((it.start % 86400) / 3600);
-        if (day < 7) heat[day][hour]++;
+        const day = Math.floor((it.start + offsetS) / 86400); const hour = Math.floor(((it.start + offsetS) % 86400) / 3600); // 실제 시계 기준(로그 시작 시각 반영)
+        if (day < 8) heat[day][hour]++;
       } else h.bm += d;
     }
     const total = Object.values(h).reduce((a, b) => a + b, 0);
@@ -267,17 +267,32 @@ export function activeBottleneck(byEq, eqs, t0, t1) {
     const last = segs[segs.length - 1];
     if (last && last.eq === best && last.period === bestP) last.end = b; else segs.push({ start: a, end: b, eq: best, period: bestP });
   }
-  const sole = Object.fromEntries(eqs.map((e) => [e, 0]));
-  const shift = Object.fromEntries(eqs.map((e) => [e, 0]));
-  for (const s of segs) if (s.eq) sole[s.eq] += s.end - s.start;
+  // 병목 이동 구간: 병목이 a → b로 바뀌는 지점에서 a·b 활동 구간이 겹치는 부분. 겹친 시간 조각마다 관련 설비가 똑같이 나눠 갖고,
+  // 그 밖의 시간은 그 순간 병목이 단독으로 갖는다 → 설비별 합 ≤ 100 %(중복 차감·음수 보정 없음)
+  const shiftIv = [];
   for (let k = 0; k < segs.length - 1; k++) {
     const x = segs[k]; const y = segs[k + 1];
-    if (!x.eq || !y.eq || x.eq === y.eq) continue;
-    const ov = Math.min(x.period.end, y.period.end) - Math.max(x.period.start, y.period.start);
-    if (ov > 0) { const part = Math.min(ov, (x.end - x.start) + (y.end - y.start)); shift[x.eq] += part / 2; shift[y.eq] += part / 2; sole[x.eq] -= part / 2; sole[y.eq] -= part / 2; }
+    if (!x.eq || !y.eq || x.eq === y.eq || x.end !== y.start) continue;
+    const a = Math.max(x.period.start, y.period.start, x.start); const b = Math.min(x.period.end, y.period.end, y.end);
+    if (b > a) shiftIv.push({ a, b, eqs: [x.eq, y.eq] });
+  }
+  const cut2 = new Set();
+  for (const sg of segs) { cut2.add(sg.start); cut2.add(sg.end); }
+  for (const v of shiftIv) { cut2.add(v.a); cut2.add(v.b); }
+  const pts2 = [...cut2].sort((p, q) => p - q);
+  const sole = Object.fromEntries(eqs.map((e) => [e, 0]));
+  const shift = Object.fromEntries(eqs.map((e) => [e, 0]));
+  let si = 0;
+  for (let k = 0; k < pts2.length - 1; k++) {
+    const a = pts2[k]; const b = pts2[k + 1];
+    while (si < segs.length && segs[si].end <= a) si++;
+    const owner = si < segs.length && segs[si].start <= a ? segs[si].eq : null;
+    const involved = new Set();
+    for (const v of shiftIv) if (v.a <= a && v.b >= b) for (const e of v.eqs) involved.add(e);
+    if (involved.size) { for (const e of involved) shift[e] += (b - a) / involved.size; } else if (owner) sole[owner] += b - a;
   }
   const span = t1 - t0;
-  const shares = eqs.map((e) => ({ eq: e, sole: Math.max(0, sole[e]) / span, shifting: shift[e] / span })).map((x) => ({ ...x, total: x.sole + x.shifting }));
+  const shares = eqs.map((e) => ({ eq: e, sole: sole[e] / span, shifting: shift[e] / span })).map((x) => ({ ...x, total: x.sole + x.shifting }));
   // 시간대별(1 h) 주 병목 — 띠 차트용
   const hours = Math.ceil(span / 3600);
   const hourly = Array.from({ length: hours }, () => null);
@@ -309,9 +324,11 @@ export function mttrBreakdown(rows, byEq, { thresholdS = 300, shiftOf = defaultS
       for (const e of mine) { if (at[e.event] === undefined) at[e.event] = e.t; if (e.op) op = op || e.op; }
       const seg = {};
       let prev = it.start; let ok = true;
+      // 모든 이벤트가 있어야 하고, 마지막 구간(재가동 확인)은 정지가 끝날 때까지로 잡아 구간 합 = 정지 시간이 되게 한다.
       for (const [k, , ev] of MTTR_SEGMENTS) {
-        const t = ev === 'RESTART' ? (at.RESTART ?? it.end) : at[ev];
-        if (t === undefined || t < prev) { ok = false; break; }
+        const t0 = at[ev];
+        if (t0 === undefined || t0 < prev || t0 > it.end + 1) { ok = false; break; }
+        const t = ev === 'RESTART' ? it.end : t0;
         seg[k] = (t - prev) / 60; prev = t;
       }
       if (!ok) { missing++; stops.push({ eq, start: it.start, totalMin: (it.end - it.start) / 60, alarm: it.alarm, op, shift: shiftOf(it.start), seg: null }); continue; }
@@ -345,14 +362,14 @@ export function skillMatrix(mt, { factor = 1.5, repeatS = 4 * 3600 } = {}) {
     // 개인 평균이 아니라 개인 중앙값으로 비교(긴 수리 1건에 끌려가지 않게)
     const mineSeg = (k) => { const v = mt.stops.filter((s) => s.op === o.key && s.seg).map((s) => s.seg[k]).sort((a, b) => a - b); return v.length ? (v[Math.floor((v.length - 1) / 2)] + v[Math.floor(v.length / 2)]) / 2 : 0; };
     const mine = mt.stops.filter((s) => s.op === o.key && s.seg);
-    const repeat = mine.filter((s) => mt.stops.some((x) => x !== s && x.eq === s.eq && x.alarm && x.alarm === s.alarm && x.start > s.start && x.start - s.start <= repeatS)).length;
+    const repeat = mine.filter((s) => { const end = s.start + s.totalMin * 60; return mt.stops.some((x) => x !== s && x.eq === s.eq && x.alarm && x.alarm === s.alarm && x.start >= end && x.start - end <= repeatS); }).length;
     const flags = MTTR_SEGMENTS.filter(([k]) => meds[k] > 0 && mineSeg(k) > meds[k] * factor).map(([k, label]) => ({ seg: k, label, ratio: mineSeg(k) / meds[k], advice: advice[k] }));
     return { op: o.key, n: o.n, mean: o, repeatRate: mine.length ? repeat / mine.length : 0, flags };
   });
 }
 
 // 타이머 여유값: setpoint_s(설정 대기) vs actual_s(실제 조건 도달 시간)
-export const TIMER_HEAD = 'equipment,step,setpoint_s,actual_s';
+export const TIMER_HEAD = 'equipment,step,setpoint_s,actual_s'; // 선택 열: name(동작 이름 · 안전·품질 분류에 씀)
 export function parseTimerLog(text) {
   const errors = [];
   const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
@@ -366,7 +383,7 @@ export function parseTimerLog(text) {
     const sp = Number(f[c('setpoint_s')]); const ac = Number(f[c('actual_s')]);
     if (!f[c('equipment')] || !f[c('step')]) { errors.push(`${i + 1}행: 설비·동작이 비어 있습니다.`); continue; }
     if (!(sp > 0) || !(ac >= 0)) { errors.push(`${i + 1}행: 설정값[s]은 0 초과, 실제값[s]은 0 이상 숫자여야 합니다.`); continue; }
-    rows.push({ eq: f[c('equipment')], step: f[c('step')], setpointS: sp, actualS: ac });
+    rows.push({ eq: f[c('equipment')], step: f[c('step')], setpointS: sp, actualS: ac, name: c('name') >= 0 ? f[c('name')] || '' : '' });
   }
   return { rows, errors };
 }
@@ -377,7 +394,8 @@ export function timerMargins(rows, { safetyFactor = 0.2, names = {} } = {}) {
   const m = new Map();
   for (const r of rows) {
     const k = `${r.eq}|${r.step}`;
-    const g = m.get(k) || { eq: r.eq, step: r.step, setpoints: new Set(), xs: [] };
+    const g = m.get(k) || { eq: r.eq, step: r.step, setpoints: new Set(), xs: [], name: '' };
+    if (r.name && !g.name) g.name = r.name;
     g.setpoints.add(r.setpointS); g.xs.push(r.actualS); m.set(k, g);
   }
   return [...m.values()].map((g) => {
@@ -386,11 +404,14 @@ export function timerMargins(rows, { safetyFactor = 0.2, names = {} } = {}) {
     const maxS = xs[xs.length - 1];
     const p999 = xs[Math.min(xs.length - 1, Math.floor(0.999 * xs.length))];
     const keepS = maxS * (1 + safetyFactor);
-    const name = names[`${g.eq}|${g.step}`] || '';
-    const safety = SAFETY_WORDS.some((w) => name.includes(w));
-    const quality = QUALITY_WORDS.some((w) => name.includes(w));
-    const reduceS = safety ? 0 : Math.max(0, setpointS - keepS);
-    return { eq: g.eq, step: g.step, name, n: xs.length, setpointS, maxS, p999S: p999, marginS: setpointS - p999, keepS, reduceS, newSetpointS: setpointS - reduceS, safety, quality, mixedSetpoint: g.setpoints.size > 1 };
+    const name = names[`${g.eq}|${g.step}`] || g.name || '';
+    // 동작 이름을 모르면(분류 불가) 안전·품질 여부를 알 수 없으므로 줄이자고 권하지 않는다. 동작 칸 글자에 안전어가 있으면 안전으로 본다.
+    const text = `${name} ${g.step}`;
+    const safety = SAFETY_WORDS.some((w) => text.includes(w));
+    const quality = QUALITY_WORDS.some((w) => text.includes(w));
+    const classified = Boolean(name) || safety || quality;
+    const reduceS = safety || !classified ? 0 : Math.max(0, setpointS - keepS);
+    return { eq: g.eq, step: g.step, name, n: xs.length, setpointS, maxS, p999S: p999, marginS: setpointS - p999, keepS, reduceS, newSetpointS: setpointS - reduceS, safety, quality, classified, mixedSetpoint: g.setpoints.size > 1 };
   }).sort((a, b) => b.reduceS - a.reduceS);
 }
 
@@ -522,7 +543,8 @@ export function logHistogram(durS, bins = 30, lo = 10, hi = 10000) {
 
 // 분 단위 상태 띠(타임라인 차트용): 1분마다 가장 오래 머문 상태 코드
 //  R 가동 · Y 경고 중 가동 · M 짧은 정지 · B 고장 · P 계획 정지 · S 자재 대기 · K 배출 대기 · O 기타 대기
-export function minuteBands(iv, endT, thresholdS) {
+// offsetS = 로그 시작 시각의 하루 중 초(앞을 '.'(기록 없음)으로 채워 1일차가 0시에서 시작하게)
+export function minuteBands(iv, endT, thresholdS, offsetS = 0) {
   const n = Math.ceil(endT / 60);
   const acc = Array.from({ length: n }, () => ({}));
   const code = (it) => (it.state === 'RUN' ? (it.light === 'Y' ? 'Y' : 'R') : it.state === 'IDLE' ? (it.cause === 'starved' ? 'S' : it.cause === 'blocked' ? 'K' : 'O') : it.reason === 'PM' || it.reason === 'SETUP' ? 'P' : it.end - it.start < thresholdS ? 'M' : 'B');
@@ -534,7 +556,7 @@ export function minuteBands(iv, endT, thresholdS) {
     }
   }
   // 짧은 정지·고장은 1분 안에서 짧아도 보이게 가중(띠에서 사라지지 않게)
-  return acc.map((o) => { let best = 'O'; let v = -1; for (const [k, x] of Object.entries(o)) { const w = k === 'M' || k === 'B' ? x * 4 : x; if (w > v) { v = w; best = k; } } return best; }).join('');
+  return '.'.repeat(Math.floor(offsetS / 60)) + acc.map((o) => { let best = 'O'; let v = -1; for (const [k, x] of Object.entries(o)) { const w = k === 'M' || k === 'B' ? x * 4 : x; if (w > v) { v = w; best = k; } } return best; }).join('');
 }
 
 // 화면용 한 번에 분석(Worker에서 돌린다). 결과는 구조화 복제 가능한 값만 담는다.
@@ -544,22 +566,25 @@ export function analyzeLoss({ csv, timerCsv = '', line = [], procAlarms = [], th
   const endT = p.rows[p.rows.length - 1].t;
   if (!(endT > 0)) return { errors: ['로그 기간이 0입니다.'] };
   const byEq = inferIdle(toIntervals(p.rows, endT), line.filter((x) => p.rows.some((r) => r.eq === x.eq)));
-  const st = analyzeStates(byEq, { thresholdS, procAlarms });
+  const offsetS = Math.round(((p.base / 1000) % 86400 + 86400) % 86400); // 로그 시작 시각(하루 중 초)
+  const shiftOf = (t) => defaultShift(t + offsetS);
+  const st = analyzeStates(byEq, { thresholdS, procAlarms, offsetS });
   const th = st.threshold.thresholdS;
   const lineEqs = line.map((x) => x.eq).filter((e) => byEq.has(e));
   const ab = lineEqs.length >= 2 ? activeBottleneck(byEq, lineEqs, 0, endT) : null;
   const mainBn = ab ? [...ab.shares].sort((a, b) => b.total - a.total)[0].eq : null;
-  const mt = mttrBreakdown(p.rows, byEq, { thresholdS: th });
-  const om = ownerMap(st, mt, ownerOf, { idleSkip: lineEqs.filter((e) => e !== mainBn) });
+  const mt = mttrBreakdown(p.rows, byEq, { thresholdS: th, shiftOf });
+  // 순간 병목을 못 구하면(라인 설비가 1대뿐 등) 비병목을 정할 수 없으므로 대기를 빼지 않는다
+  const om = ownerMap(st, mt, ownerOf, { idleSkip: ab ? lineEqs.filter((e) => e !== mainBn) : [] });
   const tl = timerCsv ? parseTimerLog(timerCsv) : { rows: [], errors: [] };
   const logHours = endT / 3600;
   return {
-    errors: [...p.errors.slice(0, 20), ...tl.errors.slice(0, 10)], rowsN: p.rows.length, base: p.base, logHours, monthFactor: monthHours / logHours,
+    errors: [...p.errors.slice(0, 20), ...tl.errors.slice(0, 10)], rowsN: p.rows.length, base: p.base, logHours, monthFactor: monthHours / logHours, // 화면은 월 가동 시간이 바뀌어도 맞게 직접 다시 계산한다
     threshold: st.threshold, hist: logHistogram(st.stopDurS), equipment: st.equipment.map(({ heat, ...e }) => ({ ...e, heat })),
     yellow: yellowPrecursor(byEq, { thresholdS: th }), bottleneck: ab, mainBn,
     mttr: { stopsN: mt.stops.length, missing: mt.missing, byOperator: mt.byOperator, byShift: mt.byShift, byEq: mt.byEq, peopleMin: mt.stops.reduce((a, s) => a + (s.seg ? s.seg.cog + s.seg.travel : 0), 0) },
     skills: skillMatrix(mt), owners: om, timers: timerMargins(tl.rows, { names: timerNames }),
-    bands: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, minuteBands(iv, endT, th)])),
+    bands: Object.fromEntries([...byEq].map(([eq, iv]) => [eq, minuteBands(iv, endT, th, offsetS)])), offsetS,
   };
 }
 

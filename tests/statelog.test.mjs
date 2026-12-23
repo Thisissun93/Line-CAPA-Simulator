@@ -59,12 +59,18 @@ test('시간 구성: 설비마다 구간 합 = 로그 시간, 사용자 기준 �
 });
 
 test('순간 병목(Active Period): 손 계산 예시와 같다', () => {
-  // A 활동 0~100 s, B 활동 50~200 s → 0~50 A, 50~200 B, 겹침 50 s는 병목 이동으로 반씩
+  // A 활동 0~100 s, B 활동 50~200 s → 0~50 A 단독, 50~100 겹침(병목 이동, 반씩), 100~200 B 단독
   const p = parseStateLog(csv([row(0, 'A', 'RUN'), row(0, 'B', 'IDLE'), row(50, 'B', 'RUN'), row(100, 'A', 'IDLE'), row(199, 'A', 'IDLE')]));
   const by = toIntervals(p.rows, 200);
   const ab = activeBottleneck(by, ['A', 'B'], 0, 200);
   const a = ab.shares.find((x) => x.eq === 'A'); const b = ab.shares.find((x) => x.eq === 'B');
-  close(a.sole, 25 / 200); close(a.shifting, 25 / 200); close(b.sole, 125 / 200); close(b.shifting, 25 / 200);
+  close(a.sole, 50 / 200); close(a.shifting, 25 / 200); close(b.sole, 100 / 200); close(b.shifting, 25 / 200);
+  // 짧은 병목이 두 번의 전환 사이에 끼어도 합이 100 %를 넘지 않는다(A 0~40, B 35~65, C 43~80)
+  const q = parseStateLog(csv([row(0, 'A', 'RUN'), row(0, 'B', 'IDLE'), row(0, 'C', 'IDLE'), row(35, 'B', 'RUN'), row(40, 'A', 'IDLE'), row(43, 'C', 'RUN'), row(65, 'B', 'IDLE')]));
+  const ab2 = activeBottleneck(toIntervals(q.rows, 80), ['A', 'B', 'C'], 0, 80);
+  const sum = ab2.shares.reduce((x, y) => x + y.total, 0);
+  assert.ok(sum <= 1 + 1e-9, `${sum}`);
+  for (const sh of ab2.shares) assert.ok(sh.sole >= 0 && sh.shifting >= 0);
 });
 
 test('순간 병목: 예시 라인에서 AOI가 주 병목(정적 계산과 같은 방향)', () => {
@@ -81,6 +87,37 @@ test('MTTR 쪼개기: 구간 합 = 정지 시간, 이벤트가 빠지면 따로 
   const s = mt.stops.find((x) => x.seg).seg;
   close(s.cog, 1); close(s.travel, 4); close(s.diag, 5); close(s.repair, 10); close(s.restart, 200 / 60);
   close(Object.values(s).reduce((a, b) => a + b, 0), (1500 - 100) / 60);
+  // RESTART가 RUN보다 먼저면 재가동 확인 구간을 정지 끝까지 늘려 구간 합 = 정지 시간
+  const p2 = parseStateLog(csv([row(0, 'A', 'STOP', { reason: 'BM' }), ...[['CALL', 60], ['ARRIVE', 120], ['REPAIR_START', 180], ['REPAIR_END', 240], ['RESTART', 300]].map(([e, t]) => row(t, 'A', '', { event: e })), row(600, 'A', 'RUN')]));
+  const m2 = mttrBreakdown(p2.rows, toIntervals(p2.rows, 700), { thresholdS: 300 });
+  close(Object.values(m2.stops[0].seg).reduce((a, b) => a + b, 0), 10);
+  // RESTART가 빠지면 불완전으로 센다
+  const p3 = parseStateLog(csv([row(0, 'A', 'STOP', { reason: 'BM' }), ...[['CALL', 60], ['ARRIVE', 120], ['REPAIR_START', 180], ['REPAIR_END', 240]].map(([e, t]) => row(t, 'A', '', { event: e })), row(600, 'A', 'RUN')]));
+  assert.equal(mttrBreakdown(p3.rows, toIntervals(p3.rows, 700), { thresholdS: 300 }).missing, 1);
+});
+
+test('재발: 수리가 끝난 뒤 4 h 안 같은 알람이면 재발(긴 수리도)', () => {
+  const ev = (t0, len) => [['CALL', 60], ['ARRIVE', 120], ['REPAIR_START', 180], ['REPAIR_END', len - 60], ['RESTART', len]].map(([e, t]) => row(t0 + t, 'A', '', { event: e, op: 'OP-9' }));
+  const rows = [];
+  for (const t0 of [0, 18100, 36200]) rows.push(row(t0, 'A', 'STOP', { alarm: 'E1', reason: 'BM' }), ...ev(t0, 18000), row(t0 + 18000, 'A', 'RUN'));
+  const p = parseStateLog(csv(rows));
+  const mt = mttrBreakdown(p.rows, toIntervals(p.rows, 60000), { thresholdS: 300 });
+  const sk = skillMatrix(mt);
+  close(sk[0].repeatRate, 2 / 3);
+});
+
+test('시작 시각 반영: 08시에 시작한 로그의 첫 고장은 주간, 띠 앞은 기록 없음', () => {
+  const ev = [['CALL', 60], ['ARRIVE', 120], ['REPAIR_START', 180], ['REPAIR_END', 900], ['RESTART', 1000]].map(([e, t]) => row(8 * 3600 + 600 + t, 'A', '', { event: e, op: 'OP-9' }));
+  const r = analyzeLoss({ csv: csv([row(8 * 3600, 'A', 'RUN'), row(8 * 3600 + 600, 'A', 'STOP', { reason: 'BM', alarm: 'E1' }), ...ev, row(8 * 3600 + 1600, 'A', 'RUN'), row(10 * 3600, 'A', 'RUN')]), thresholdS: 300 });
+  assert.equal(r.mttr.byShift[0].key, '주간');
+  assert.equal(r.offsetS, 8 * 3600);
+  assert.ok(r.bands.A.startsWith('.'.repeat(480)));
+});
+
+test('라인 설비가 1대만 있는 로그: 대기 손실을 빼지 않는다', () => {
+  const r = analyzeLoss({ csv: csv([row(0, '솔더 인쇄기', 'RUN'), row(600, '솔더 인쇄기', 'IDLE'), row(4200, '솔더 인쇄기', 'RUN'), row(4300, '솔더 인쇄기', 'RUN')]), line: LOG_LINE, thresholdS: 300 });
+  assert.equal(r.bottleneck, null);
+  close(r.owners.buckets.idle_other, 1);
 });
 
 test('작업자 교육 항목: 심어 둔 패턴(OP-04 이동, OP-03 진단)을 찾는다', () => {
@@ -94,16 +131,24 @@ test('작업자 교육 항목: 심어 둔 패턴(OP-04 이동, OP-03 진단)을 
 
 test('타이머 여유값: 줄일 폭 = 설정값 − 실제 최대 × 1.2, 안전 항목 0, 품질 항목 표시', () => {
   const rows = parseTimerLog('equipment,step,setpoint_s,actual_s\nA,S1,1.0,0.2\nA,S1,1.0,0.3\nA,S2,1.0,0.3\nA,S3,0.5,0.6\nA,S4,1,0.1').rows;
-  const t = timerMargins(rows, { names: { 'A|S2': '도어 인터록 확인', 'A|S4': '접촉 안정화 대기' } });
+  const t = timerMargins(rows, { names: { 'A|S1': '센서 확인', 'A|S3': '도착 확인', 'A|S2': '도어 인터록 확인', 'A|S4': '접촉 안정화 대기' } });
   close(t.find((x) => x.step === 'S1').reduceS, 1 - 0.36);
   assert.equal(t.find((x) => x.step === 'S2').reduceS, 0);
   assert.equal(t.find((x) => x.step === 'S3').reduceS, 0);
   assert.equal(t.find((x) => x.step === 'S4').quality, true);
   assert.equal(parseTimerLog('equipment,step,setpoint_s,actual_s\nA,S1,0,1').errors.length, 1);
+  // 분류 정보가 없는 업로드: 줄이자고 권하지 않음 · 동작 칸에 안전어가 있으면 안전 · name 열이 있으면 그 이름으로 분류
+  const up = timerMargins(parseTimerLog('equipment,step,setpoint_s,actual_s,name\nA,안전 도어 인터록,10,1,\nA,X1,10,1,\nA,X2,10,1,접촉 안정화 대기\nA,X3,10,1,컨베이어 도착 확인').rows);
+  assert.equal(up.find((x) => x.step === '안전 도어 인터록').reduceS, 0);
+  assert.equal(up.find((x) => x.step === '안전 도어 인터록').safety, true);
+  assert.equal(up.find((x) => x.step === 'X1').classified, false);
+  assert.equal(up.find((x) => x.step === 'X1').reduceS, 0);
+  assert.equal(up.find((x) => x.step === 'X2').quality, true);
+  close(up.find((x) => x.step === 'X3').reduceS, 10 - 1.2);
 });
 
 test('타이머 CT 효과: 검사부 접촉 안정화(품질 항목)는 검증 포함일 때만 핸들러 CT를 줄인다', () => {
-  const names = { '테스트 핸들러|H27': '접촉 안정화 고정 대기' };
+  const names = Object.fromEntries(TIMER_ITEMS.map((t) => [`${t.eq}|${t.step}`, t.step === 'H27' ? '접촉 안정화 고정 대기' : '도달 확인']));
   const tm = timerMargins(parseTimerLog(generateTimerLog(TIMER_ITEMS)).rows, { names });
   const e = timerCtEffect(tm, LOG_MACHINES, MODELS).find((x) => x.eq === '테스트 핸들러');
   assert.ok(e.all < e.before - 0.1, `${e.all} ${e.before}`);
