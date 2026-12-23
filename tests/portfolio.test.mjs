@@ -36,3 +36,12 @@ test('판매 가능 증가는 수요 한도 안: 수요를 지금 CAPA 이하로
   const cells = CELLS.map((c) => ({ ...c, demand: 1000 }));
   for (const x of rankCombos({ cells, slots: SLOTS, models: MODELS, selection: DEFAULT_SELECTION, hours: HOURS })) assert.equal(x.gainWon, 0);
 });
+
+test('설치 점검 통과만 볼 때는 통과 조합끼리 효율 경계를 다시 구함', () => {
+  const cells = CELLS.map((c) => (c.slots.includes('AOI') ? { ...c, marginWon: 20000 } : c));
+  const combos = rankCombos({ cells, slots: SLOTS, models: MODELS, selection: DEFAULT_SELECTION, hours: HOURS });
+  const top = bestWithin(combos, 800, { requireFit: true, limit: 1 })[0];
+  const bestFit = combos.filter((x) => x.fitOk && x.costM <= 800 && x.changed.length).sort((a, b) => b.gainWon - a.gainWon)[0];
+  assert.ok(top.fitOk);
+  assert.ok(Math.abs(top.gainWon - bestFit.gainWon) < 1e-6);
+});

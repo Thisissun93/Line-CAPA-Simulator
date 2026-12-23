@@ -47,3 +47,11 @@ test('점검: 필수 열 없음, 잘못된 신호·시각, 배출 수 감소, �
   assert.deepEqual(r.checks.unmapped, ['A']);
   assert.match(r.csv.split('\n')[0], /^time,equipment,state/);
 });
+
+test('신호와 같은 행에 있는 이벤트도 따로 옮김', () => {
+  const raw = ['time,equipment,r,y,g,count_out,alarm_code,reason,event,operator', '2026-12-01 08:00:00,A,0,0,1,1,,,,', '2026-12-01 08:01:00,A,1,0,0,2,E-1,,CALL,OP-1', '2026-12-01 08:03:00,A,0,0,1,2,,,RESTART,OP-1'].join('\n');
+  const r = convertLightLog(raw);
+  const ev = r.csv.split('\n').filter((l) => /,(CALL|RESTART),/.test(l));
+  assert.equal(ev.length, 2);
+  assert.match(ev[0], /,CALL,OP-1$/);
+});

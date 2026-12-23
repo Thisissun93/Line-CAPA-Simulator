@@ -44,7 +44,12 @@ export function rankCombos({ cells, slots, models, selection, hours, overridesOf
 }
 
 // 예산[백만원] 안의 효율 경계 조합(이익 > 0)만, 월 이익 큰 순. 같은 이익에 돈만 더 드는 조합(예: 병목 아닌 설비 추가 교체)은 빠진다
+// requireFit이면 설치 점검 통과 조합끼리 효율 경계를 다시 구한다(통과 못 한 조합이 좋은 통과 조합을 가리지 않게)
 export function bestWithin(combos, budgetM, { limit = 5, requireFit = false } = {}) {
-  return combos.filter((x) => x.frontier && x.gainWon > 0 && x.costM <= budgetM + 1e-9 && (!requireFit || x.fitOk) && x.changed.length)
+  const pool = requireFit ? combos.filter((x) => x.fitOk) : combos;
+  const byCost = [...pool].sort((a, b) => a.costM - b.costM || b.gainWon - a.gainWon);
+  const front = new Set(); let best = -Infinity;
+  for (const x of byCost) if (x.gainWon > best + 1e-9) { front.add(x); best = x.gainWon; }
+  return pool.filter((x) => front.has(x) && x.gainWon > 0 && x.costM <= budgetM + 1e-9 && x.changed.length)
     .sort((a, b) => b.gainWon - a.gainWon || a.costM - b.costM || a.changed.length - b.changed.length).slice(0, limit);
 }

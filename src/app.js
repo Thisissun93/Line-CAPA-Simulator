@@ -1128,13 +1128,15 @@ function renderDown() {
     // 같은 단계에 다시 반영하면 이전 반영분을 바꿔 끼운다(누적 금지). 기준은 처음 반영 전 가동률.
     if (st) {
       const prev = state.dtApplied[st.name];
-      const base = prev && Math.abs(st.availability - prev.result) < 1e-9 ? prev.base : st.availability;
+      const same = prev && Math.abs(st.availability - prev.result) < 1e-9;
+      const base = same ? prev.base : st.availability;
+      const basePlan = same && prev.basePlan ? prev.basePlan : { h: st.plannedH, n: st.plannedPerMonth };
       // 개선분은 부호 그대로(수행 강화로 정지가 늘면 가동률도 내려감). 상한 99%, 그리고 계획 정지 몫(계획 정지 ÷ 월 가동 시간)을 넘지 않게.
       if (state.dtAfter) { st.plannedH = Math.round(state.dtAfter.h * 10) / 10; st.plannedPerMonth = pmCount(state.dtAfter.events, st.plannedH); }
       const room = state.hours > 0 ? 1 - (st.plannedH || 0) / state.hours : 1;
       const result = Math.max(0.01, Math.min(0.99, room, base + (state.dtGain || 0)));
       st.availability = result;
-      state.dtApplied[st.name] = { base, gain: state.dtGain || 0, result };
+      state.dtApplied[st.name] = { base, gain: state.dtGain || 0, result, basePlan, resultPlan: { h: st.plannedH, n: st.plannedPerMonth } };
     }
     state.capaView = 'line';
     render();
@@ -1651,7 +1653,7 @@ function runConvert() {
     C.busy = false;
     if (r.errors?.length) { C.err = r.errors.join(' / '); C.res = null; render(); return; }
     C.err = ''; C.res = r;
-    if (C.applied) { state.loss.name = `변환한 로그 · ${C.name}`; runLoss('lossAnalyze', r.csv); return; } // 연결: 설정이 바뀌면 분석도 다시
+    if (C.applied) { state.loss.name = `변환한 로그 · ${C.name}`; state.loss.csv = r.csv; runLoss('lossAnalyze', r.csv); return; } // 연결: 설정이 바뀌면 분석도 다시
     render();
   }).catch((e) => { if (req !== C.req) return; C.busy = false; C.err = e.message; render(); });
 }
@@ -1671,7 +1673,7 @@ function bindConvert() {
   $main.querySelectorAll('[data-cv-opt]').forEach((el) => el.addEventListener('change', () => { const k = el.dataset.cvOpt; C.opts[k] = el.tagName === 'SELECT' ? el.value : Math.max(0, Number(el.value) || 0); runConvert(); }));
   $main.querySelectorAll('[data-cv-map]').forEach((el) => el.addEventListener('change', () => { if (el.value) C.map[el.dataset.cvMap] = el.value; else delete C.map[el.dataset.cvMap]; runConvert(); }));
   $main.querySelector('#cvReset')?.addEventListener('click', () => { C.opts = { ...CONVERT_DEFAULTS }; runConvert(); });
-  $main.querySelector('#cvApply')?.addEventListener('click', () => { if (!C.res) return; C.applied = true; state.loss.name = `변환한 로그 · ${C.name}`; state.loss.timerCsv = ''; runLoss('lossAnalyze', C.res.csv); });
+  $main.querySelector('#cvApply')?.addEventListener('click', () => { if (!C.res) return; C.applied = true; state.loss.name = `변환한 로그 · ${C.name}`; state.loss.csv = C.res.csv; state.loss.timerCsv = ''; runLoss('lossAnalyze', C.res.csv); });
   $main.querySelector('#cvDl')?.addEventListener('click', () => C.res && download('변환_상태로그.csv', C.res.csv, 'text/csv'));
 }
 
@@ -1684,13 +1686,14 @@ function measuredAvail(res) {
     let a = null; try { a = effectMetrics(res, { eq: m.eq }).avail; } catch { /* 없음 */ }
     const cid = SLOTS[m.slot]?.cell; if (!cid || a === null) continue;
     const i = cellOf(cid).slots.indexOf(m.slot); const st = state.cellSteps[cid][i];
-    out.push({ slot: m.slot, eq: m.eq, cid, step: st, input: st.availability, measured: Math.min(0.999, Math.max(0.01, a)) });
+    out.push({ slot: m.slot, eq: m.eq, cid, step: st, input: st.availability, measured: a });
   }
   return out;
 }
 function applyLogAvail() {
   const res = state.loss.res; const rows = measuredAvail(res);
   for (const r of rows) {
+    if (!(r.measured > 0)) continue; // 내내 정지(0 %)는 CAPA 계산에 넣을 수 없어 반영하지 않고 화면에 알림
     const base = state.logAvail[r.slot]?.base ?? r.step.availability;
     r.step.availability = r.measured;
     state.logAvail[r.slot] = { base, result: r.measured };
@@ -1709,12 +1712,14 @@ function availLinkHtml(res) {
   const rows = measuredAvail(res);
   if (!rows.length) return '<section class="card" aria-label="측정 가동률 연결"><p class="muted" style="margin:0">로그 설비 이름이 이 앱 설비와 연결되지 않아 ② 라인 CAPA로 넘길 측정 가동률이 없습니다(위 변환에서 이름 연결).</p></section>';
   const applied = state.logAvailAuto;
-  const warn = rows.filter((r) => r.step.plannedH > (1 - r.measured) * state.hours + 1e-9);
+  const warn = rows.filter((r) => r.measured > 0 && r.step.plannedH > (1 - r.measured) * state.hours + 1e-9);
+  const zero = rows.filter((r) => !(r.measured > 0));
   return `<section class="card" aria-label="측정 가동률 연결">
     <div class="head"><h2>② 라인 CAPA와 연결 · 가정 가동률 vs 로그로 잰 가동률 [%]</h2><span class="muted">측정 = RUN ÷ (RUN + STOP), 대기 제외 · 계획 정지 포함</span>
       <div class="controls"><button type="button" class="btn" id="laApply">${applied ? '✓ 반영 중 · 로그가 바뀌면 자동 갱신' : '측정 가동률을 ② 라인 CAPA에 반영 →'}</button>${Object.keys(state.logAvail).length ? '<button type="button" class="btn ghost" id="laUndo">반영 되돌리기</button>' : ''}</div></div>
     ${beforeAfter(rows.map((r) => ({ label: `${r.eq}`, a: (state.logAvail[r.slot]?.base ?? r.input) * 100, b: r.measured * 100, hi: Math.abs(r.measured - (state.logAvail[r.slot]?.base ?? r.input)) > 0.03 })), { unit: '%', labelW: 130, width: 1000 })}
     ${legend([['회색 = ② 가정값(반영 전)', '#94a3b8'], ['파랑 = 로그 측정값', '#1d4ed8'], ['주황 = 가정과 3 %p 넘게 차이', '#c2410c']])}
+    ${zero.length ? `<p class="bad" style="margin:0">로그 기간 내내 정지(가동률 0 %)인 설비: ${zero.map((r) => esc(r.eq)).join(', ')} → CAPA 계산에 0 %를 넣을 수 없어 반영하지 않았습니다(설비 상태·로그 확인 필요).</p>` : ''}
     ${warn.length ? `<p class="bad" style="margin:0">측정 가동률이 높아 계획 정지[h/월]가 비가동 한도를 넘는 단계: ${warn.map((r) => esc(r.step.name)).join(', ')} → ② 시뮬레이션 입력의 계획 정지를 확인하세요.</p>` : ''}
     <p class="muted" style="margin:0">반영하면 ② 라인 CAPA·병목, ① 투자 우선순위, ⑥ 원인 TOP 3가 측정값으로 다시 계산됩니다 · ⑤ 비가동 반영값보다 나중에 누른 쪽이 남습니다</p>
   </section>`;
@@ -1731,7 +1736,11 @@ function viewDirty(view) {
   return false;
 }
 function undoDtApplied() {
-  for (const [name, v] of Object.entries(state.dtApplied)) for (const c of CELLS) for (const st of state.cellSteps[c.id]) if (st.name === name && Math.abs(st.availability - v.result) < 1e-9) st.availability = v.base;
+  for (const [name, v] of Object.entries(state.dtApplied)) for (const c of CELLS) for (const st of state.cellSteps[c.id]) {
+    if (st.name !== name) continue;
+    if (Math.abs(st.availability - v.result) < 1e-9) st.availability = v.base; // 그 뒤 손으로 고친 값은 그대로
+    if (v.basePlan && v.resultPlan && st.plannedH === v.resultPlan.h && st.plannedPerMonth === v.resultPlan.n) { st.plannedH = v.basePlan.h; st.plannedPerMonth = v.basePlan.n; }
+  }
   state.dtApplied = {};
 }
 function resetView(view) {
@@ -1840,7 +1849,6 @@ function effectPanel(it) {
   const btns = `<span class="no-print"><button type="button" class="btn ghost sm" data-effnow="${esc(it.id)}" ${state.loss.res ? '' : 'disabled'}>④ 지금 로그를 적용 후로</button><button type="button" class="btn ghost sm" data-effsample="${esc(it.id)}">적용 후 예시(합성)</button>${A ? `<button type="button" class="btn ghost sm" data-effclear="${esc(it.id)}">적용 후 지우기</button>` : ''}</span>`;
   if (!A) return `<div class="effbox"><strong>효과 확인</strong> · ${esc(tg)} · 기준(${esc(it.baseline.date)}, ${esc(it.baseline.src)} ${f1(B.days)}일): ${f1(B.perDay.codeN)} 건/일 · ${f1(B.perDay.codeMin)} min/일 ${btns}</div>`;
   const c = compareEffect(B, A, 'codeN');
-  const cm = compareEffect({ ...B, counts: { x: B.counts.codeMin } }, { ...A, counts: { x: A.counts.codeMin } }, 'x');
   const cls = c.verdict === '효과 있음' ? 'ok' : c.verdict === '나빠짐' ? 'bad' : 'warn';
   const row = (label, a, b, unit, lower = true) => ({ label, a, b, unit, lower });
   const rows = [row('건수 [건/일]', B.perDay.codeN, A.perDay.codeN), row('정지 시간 [min/일]', B.perDay.codeMin, A.perDay.codeMin)];
@@ -1851,7 +1859,7 @@ function effectPanel(it) {
     ${c.verdict === '아직 판단 어려움' && c.needDays ? `<div class="muted">절반으로 줄었는지 판단하려면 적용 후 약 ${int(c.needDays)}일 로그가 필요합니다(지금 ${f1(A.days)}일)${B.counts.codeN < 20 ? ` · 기준이 ${int(B.counts.codeN)}건뿐이라 기준 기간도 늘리면 필요 기간이 줄어듭니다` : ''}.</div>` : ''}
     ${c.side.length ? `<div class="bad">부작용 확인: ${c.side.map((x) => `${esc(x.key.replace('|', ' '))} ${f1(x.before)} → ${f1(x.after)} 건/일`).join(' · ')}</div>` : ''}
     ${c.verdict === '효과 있음' && !isDone(it) ? '<div class="ok">효과가 확인됐습니다 → ▶로 단계를 넘겨 종료할 수 있습니다.</div>' : ''}
-    <div class="muted" style="font-size:11px">정지 시간 판정: ${esc(cm.verdict)} · 같은 설비·같은 계산으로 하루당 환산 · 전후 제품 구성·물량이 다르면 비교가 왜곡될 수 있음</div></div>`;
+    <div class="muted" style="font-size:11px">판정은 건수로만(정지 시간·가동률은 참고 변화) · 같은 설비·같은 계산으로 하루당 환산 · 전후 제품 구성·물량이 다르면 비교가 왜곡될 수 있음</div></div>`;
 }
 function stepper(it) {
   const st = stagesOf(it);

@@ -93,7 +93,8 @@ export function convertLightLog(text, { debounceS = 1, yellowOnly = 'IDLE', blin
       out.push({ ms: x.ms, line: [fmtT(x.ms), eq, x.s[0], x.s[1], x.s[0] === 'STOP' ? x.alarm : '', reason, x.cnt, '', ''].join(',') });
     }
     if (!any) noCount.push(eq);
-    for (const x of list.filter((z) => !z.hasLight && z.ev)) out.push({ ms: x.ms, line: [fmtT(x.ms), eq, '', '', '', '', '', x.ev, x.op].join(',') });
+    // 이벤트(호출·도착·수리 등)는 신호 행에 같이 있어도 따로 한 행으로 옮긴다
+    for (const x of list.filter((z) => z.ev)) out.push({ ms: x.ms, line: [fmtT(x.ms), eq, '', '', '', '', '', x.ev, x.op].join(',') });
   }
   out.sort((a, b) => a.ms - b.ms);
   const names = [...new Set(rows.map((x) => x.raw))];
