@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeItem, addItem, parseAgenda, groupByOwner, agendaText, agendaCsv, guessType, moveStage, progressOf, isDone, daysLeft, stagesOf, whyShort } from '../src/report.js';
+import { makeItem, addItem, parseAgenda, groupByOwner, agendaText, agendaCsv, guessType, moveStage, changeType, progressOf, isDone, daysLeft, stagesOf, whyShort } from '../src/report.js';
 
 test('같은 화면·제목 안건은 한 번만 담김, 빈 제목은 오류', () => {
   const a = makeItem({ src: '손실 발굴', title: 'E-905 고장 9건', owner: '설비팀' });
@@ -59,9 +59,27 @@ test('왜 부족한가: 라인 증가량으로 순위(다음 병목·수요 한�
   assert.equal(w.all.find((x) => x.key === 'inner').limitedBy, '수요'); // B(85,500) > 수요(80,000) → 수요에서 막힘
   const av = w.all.find((x) => x.key === 'avail'); assert.ok(Math.abs(av.lossPerMonth - (rows[0].capacity / 0.9 - rows[0].capacity)) < 1e-6);
   const inn = w.all.find((x) => x.key === 'inner'); assert.ok(Math.abs(inn.lossPerMonth - (rows[0].capacity * 1.5 - rows[0].capacity)) < 1e-6);
-  assert.ok(Math.abs(w.all.find((x) => x.key === 'alarm').lossPerMonth - 200 * 60 / 30) < 1e-6);
+  assert.ok(Math.abs(w.all.find((x) => x.key === 'alarm').lossPerMonth - 200 * 60 / 30 / 1.02) < 1e-6);
   // 필요 CT로 다시 계산하면 수요와 같아야 함
   assert.ok(Math.abs(cap(w.needCtS / 60, 0.9, 0.02) - 80000) < 1e-6);
   assert.equal(w.next.name, 'B'); assert.ok(w.next.headroom > 0);
   assert.throws(() => whyShort({ rows: [], demand: 1, hours: 1 }));
+});
+
+test('대책 종류를 바꾸면 처음 단계로, 이력에 예전 단계 이름이 남음', () => {
+  let it = makeItem({ src: 'a', title: 'AOI 검사기 교체' });
+  it = moveStage(moveStage(it, 1, 'd1'), 1, 'd2'); // 입고 대기
+  const r = changeType(it, 'review', 'd3');
+  assert.equal(r.stage, 0); assert.ok(!isDone(r));
+  assert.match(r.history.at(-1).label, /입고 대기/);
+  assert.equal(r.history[0].label, '부품 발주');
+  assert.equal(changeType(it, 'nope'), it);
+});
+
+test('왜 부족한가: 고장 시간 회복은 재작업을 반영, 수요 0이면 라인 증가 0', () => {
+  const rows = [{ name: 'A', ctMin: 1, machines: 1, availability: 0.5, reworkRate: 0.5, capacity: 100 * 60 * 0.5 / 1.5 }];
+  const w = whyShort({ rows, demand: 1e9, hours: 100, alarm: { code: 'E', n: 1, min: 600, minPerMonth: 600 } });
+  assert.ok(Math.abs(w.all.find((x) => x.key === 'alarm').stepGain - 400) < 1e-9);
+  const z = whyShort({ rows, demand: 0, hours: 100 });
+  for (const t of z.all) assert.equal(t.lineGain, 0);
 });

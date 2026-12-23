@@ -6,7 +6,7 @@ import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './inv
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
-import { AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, daysLeft, whyShort } from './report.js';
+import { AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
 import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
 import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, TL_COLOR, TL_LABEL } from './charts.js';
@@ -1542,7 +1542,8 @@ function cellWhy(c) {
   const bi = lc.rows.findIndex((x) => x.name === lc.bottleneck);
   const sid = c.slots[bi]; const model = state.selection[sid];
   let inner = null;
-  try { const mc = modelCt(MODELS, model); if (mc.kind === 'sequence' && mc.innerNext) inner = { unit: mc.innerBottleneck, nextS: mc.innerNext.s }; } catch { /* 계산 못 하면 생략 */ }
+  // 설비 안 병목 유닛은 지금 단계 CT가 그 설비 동작 분석 CT와 같을 때만 원인으로 든다(화면에서 CT를 고쳤거나 다른 Sequence를 반영했으면 근거가 다름)
+  try { const mc = modelCt(MODELS, model); const cur = lc.rows[bi].ctMin * 60; if (mc.kind === 'sequence' && mc.innerNext && Math.abs(cur - mc.ctS) <= 1e-6 * Math.max(1, mc.ctS)) inner = { unit: mc.innerBottleneck, nextS: mc.innerNext.s }; } catch { /* 계산 못 하면 생략 */ }
   let loss = []; let alarm = null;
   const r = state.loss.res;
   const lm = LOG_MACHINES.find((m) => m.slot === sid);
@@ -1604,7 +1605,7 @@ function whyPanel(w) {
 }
 function stepper(it) {
   const st = stagesOf(it);
-  const hist = (it.history || []).map((h) => `${h.date} ${st[h.stage] || ''}`).join('\n');
+  const hist = (it.history || []).map((h) => `${h.date} ${h.label || st[h.stage] || ''}`).join('\n');
   return `<div class="stepper" title="${esc(hist || '이력 없음')}">${st.map((s, i) => `<span class="${i < it.stage ? 'done' : i === it.stage ? 'cur' : ''}">${esc(s)}</span>`).join('')}</div>`;
 }
 function renderReport() {
@@ -1645,6 +1646,7 @@ function renderReport() {
       <div class="head" style="gap:8px"><strong style="flex:1;min-width:240px">${esc(it.title)}</strong>${ddays(it)}<span class="pct">${Math.round(progressOf(it) * 100)} %</span></div>
       <div class="muted" style="font-size:12px">${esc(it.detail)}${it.effect ? ` · 확인 지표: ${esc(it.effect)}` : ''} · 출처: ${esc(it.src)}</div>
       ${stepper(it)}
+      <div class="print-only">담당: ${esc(it.owner)} · 대책 종류: ${esc((PROCESS[it.type] || PROCESS.review).label)} · 목표 기한: ${esc(it.due || '미정')}${it.status === '보류' ? ' · 보류' : ''}</div>
       <div class="head no-print" style="gap:8px">
         <button type="button" class="btn ghost sm" data-agmv="-1" data-id="${esc(it.id)}" ${it.stage ? '' : 'disabled'}>◀</button>
         <button type="button" class="btn sm" data-agmv="1" data-id="${esc(it.id)}" ${isDone(it) ? 'disabled' : ''}>▶ ${esc(stagesOf(it)[Math.min(it.stage + 1, stagesOf(it).length - 1)])}</button>
@@ -1674,7 +1676,7 @@ function renderReport() {
     const k = el.dataset.ag; const v = el.value;
     upd(el.dataset.id, (x) => {
       if (k === 'owner' && AGENDA_OWNERS.includes(v)) return { ...x, owner: v };
-      if (k === 'type' && PROCESS[v]) return { ...x, type: v, stage: Math.min(x.stage, PROCESS[v].stages.length - 1) };
+      if (k === 'type' && PROCESS[v]) return changeType(x, v, td);
       if (k === 'due') return { ...x, due: /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '' };
       if (k === 'hold') return { ...x, status: el.checked ? '보류' : '진행' };
       return x;

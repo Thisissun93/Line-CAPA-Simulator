@@ -167,3 +167,5 @@ details.more[open] > summary { margin-bottom: 6px; }
 .stepper span.done { background: #93c5fd; color: #1e3a8a; }
 .stepper span.cur { background: #1d4ed8; color: #fff; font-weight: 700; }
 @media print { .stepper span { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .agitem, .whypanel { break-inside: avoid; } }
+.print-only { display: none; }
+@media print { .print-only { display: block; font-size: 12px; } }

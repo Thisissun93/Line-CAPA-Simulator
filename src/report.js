@@ -36,7 +36,7 @@ export function parseAgenda(raw) {
       it.status = STATUS.includes(x.status) ? x.status : '진행';
       const n = (PROCESS[it.type] || PROCESS.review).stages.length;
       it.stage = Number.isInteger(x.stage) ? Math.min(n - 1, Math.max(0, x.stage)) : x.status === '완료' ? n - 1 : 0; // 옛 형식('완료') 이어받기
-      it.history = Array.isArray(x.history) ? x.history.filter((h) => h && Number.isInteger(h.stage) && typeof h.date === 'string').slice(-30) : [];
+      it.history = Array.isArray(x.history) ? x.history.filter((h) => h && Number.isInteger(h.stage) && typeof h.date === 'string').map((h) => ({ stage: h.stage, date: h.date.slice(0, 10), label: typeof h.label === 'string' ? h.label.slice(0, 80) : '' })).slice(-30) : [];
       if (!out.some((y) => y.id === it.id)) out.push(it);
     } catch { /* 빈 제목은 버림 */ }
   }
@@ -96,9 +96,15 @@ export function moveStage(it, dir, date = '') {
   const n = stagesOf(it).length;
   const next = Math.min(n - 1, Math.max(0, it.stage + dir));
   if (next === it.stage) return it;
-  return { ...it, stage: next, history: [...(it.history || []), { stage: next, date }].slice(-30) };
+  return { ...it, stage: next, history: [...(it.history || []), { stage: next, date, label: stagesOf(it)[next] }].slice(-30) };
 }
 // 기한까지 남은 날(음수 = 지남). 기한 없으면 null
+// 대책 종류를 바꾸면 단계는 새 종류의 처음으로, 이력에는 바꾼 날과 예전 단계 이름을 남긴다(옛 단계 번호를 새 종류로 다시 읽지 않게)
+export function changeType(it, type, date = '') {
+  if (!PROCESS[type] || type === it.type) return it;
+  const from = `${(PROCESS[it.type] || PROCESS.review).label}·${stagesOf(it)[it.stage]}`;
+  return { ...it, type, stage: 0, history: [...(it.history || []), { stage: 0, date, label: `종류 변경(${from} → ${PROCESS[type].label}·${PROCESS[type].stages[0]})` }].slice(-30) };
+}
 export function daysLeft(it, today) {
   if (!it.due || !today) return null;
   return Math.round((Date.parse(`${it.due}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
@@ -123,8 +129,8 @@ export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm =
   // 3) 재작업
   if (b.reworkRate > 0) out.push({ key: 'rework', title: `재작업 ${(b.reworkRate * 100).toFixed(1)} %`, lossPerMonth: b.capacity * b.reworkRate, detail: '같은 설비를 두 번 쓰는 양', view: 'line' });
   // 4) 가장 큰 고장 알람(로그)
-  if (alarm && alarm.min > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: ((alarm.minPerMonth ?? alarm.min) * 60 / ctS) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지`, view: 'loss' });
-  const limit = Math.min(second ? second.capacity : Infinity, demand > 0 ? demand : Infinity);
+  if (alarm && alarm.min > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: (((alarm.minPerMonth ?? alarm.min) * 60) / ctS / (1 + b.reworkRate)) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지`, view: 'loss' });
+  const limit = Math.min(second ? second.capacity : Infinity, Number.isFinite(demand) && demand >= 0 ? demand : Infinity); // 수요 0도 한도
   for (const o of out) {
     o.stepGain = o.lossPerMonth; // 병목 단계만 보면 늘어나는 양
     o.lineGain = Math.max(0, Math.min(b.capacity + o.lossPerMonth, limit) - b.capacity); // 라인 기준
