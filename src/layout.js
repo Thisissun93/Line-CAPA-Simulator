@@ -125,8 +125,8 @@ export function fitChecks(slot, model) {
 // Takt time[s/개] = 월 가동 시간[h/월] × 3600 ÷ 월 수요[개/월]
 export const taktS = (hours, demand) => (demand > 0 ? (hours * 3600) / demand : Infinity);
 
-// 단계별 실효 CT[s/개] = CT × (1 + 재작업률) ÷ 가동률 (Takt와 같은 기준으로 비교)
-export const effectiveCtS = (s) => (s.ctMin * 60 * (1 + s.reworkRate)) / s.availability;
+// 단계별 실효 CT[s/개] = CT × (1 + 재작업률) ÷ (가동률 × 설비 대수) (단계 전체가 1개를 내는 간격 · Takt와 같은 기준)
+export const effectiveCtS = (s) => (s.ctMin * 60 * (1 + s.reworkRate)) / (s.availability * (s.machines ?? 1));
 
 function summarize(cell, steps, hours) {
   const cap = lineCapacity(steps, hours, cell.demand);

@@ -67,6 +67,12 @@ test('Takt·실효 CT: Takt = 가동 시간 × 3600 ÷ 수요, 실효 CT = CT ×
   const r = cmp('L3', {});
   // Takt 여유가 음수인 단계 = 처리능력 < 수요인 단계
   for (const row of r.before.rows) assert.equal(row.taktMargin < 0, row.capacity < cell('L3').demand, row.name);
+  // 설비 여러 대: 2대면 실효 CT가 절반이고, 처리능력 ≥ 수요이면 Takt 여유도 0 이상
+  close(effectiveCtS({ ctMin: 0.5, reworkRate: 0.02, availability: 0.9, machines: 2 }), 30 * 1.02 / 0.9 / 2);
+  for (const k of [1, 2, 3]) {
+    const m = compareSwap({ cell: cell('L2'), slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: DEFAULT_SELECTION, hours: HOURS, overrides: { HDL: { machines: k } } });
+    for (const row of m.before.rows) assert.equal(row.taktMargin < 0, row.capacity < cell('L2').demand, `${k}대`);
+  }
 });
 
 test('AOI A → B 교체: 병목이 인쇄기로 이동해 단독 증가보다 라인 증가가 훨씬 작다', () => {
