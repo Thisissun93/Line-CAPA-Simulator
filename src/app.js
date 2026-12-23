@@ -108,9 +108,14 @@ const curCell = () => cellOf(state.cellSel);
 const cellLive = (c) => ({ ...c, demand: state.cellDemand[c.id], marginWon: state.cellMargin[c.id] });
 
 // 적용한 설비를 셀 단계에 반영(사이클타임·설비 투자비만 바꾸고, 가동률 등 운영 조건은 그대로 둔다)
-function applySelection(cellId) {
-  const fresh = cellSteps(cellOf(cellId), SLOTS, MODELS, state.selection);
-  state.cellSteps[cellId].forEach((s, i) => { setCt(s, fresh[i].ctMin); s.machineCostM = fresh[i].machineCostM; s.model = fresh[i].model; });
+// onlySlot을 주면 그 자리만 바꾼다(다른 단계에서 직접 고친 사이클타임·동작 분석 반영값을 지키기 위해). 없으면 셀 전체를 맞춘다(되돌리기).
+function applySelection(cellId, onlySlot = null) {
+  const c = cellOf(cellId);
+  const fresh = cellSteps(c, SLOTS, MODELS, state.selection);
+  state.cellSteps[cellId].forEach((s, i) => {
+    if (onlySlot && c.slots[i] !== onlySlot) return;
+    setCt(s, fresh[i].ctMin); s.machineCostM = fresh[i].machineCostM; s.model = fresh[i].model;
+  });
 }
 
 // ---------- 0. 공장 배치 · 설비 교체 ----------
@@ -258,7 +263,7 @@ function renderLayout() {
   $main.querySelectorAll('input[data-cd]').forEach((el) => el.addEventListener('change', () => { const v = Number(el.value); if (Number.isFinite(v) && v >= 0) state.cellDemand[el.dataset.cd] = v; render(); }));
   $main.querySelectorAll('input[data-cm]').forEach((el) => el.addEventListener('change', () => { const v = Number(el.value); if (Number.isFinite(v) && v >= 0) state.cellMargin[el.dataset.cm] = v; render(); }));
   $main.querySelector('#selReset')?.addEventListener('click', () => { state.selection = { ...DEFAULT_SELECTION }; CELLS.forEach((c) => applySelection(c.id)); state.swapSim = null; render(); });
-  $main.querySelector('#swapApply')?.addEventListener('click', () => { state.selection = { ...state.selection, [sid]: toId }; applySelection(cid); state.swapSim = null; render(); });
+  $main.querySelector('#swapApply')?.addEventListener('click', () => { state.selection = { ...state.selection, [sid]: toId }; applySelection(cid, sid); state.swapSim = null; render(); });
   $main.querySelector('#swapSim')?.addEventListener('click', () => {
     const args = state._swapArgs;
     if (!args) return;
@@ -346,7 +351,7 @@ function renderCapa() {
   $main.querySelector('#cellSel').addEventListener('change', (e) => { state.cellSel = e.target.value; state.invOpts = null; state.wfStep = ''; render(); });
   $main.querySelector('#hours').addEventListener('change', (e) => { state.hours = Number(e.target.value); render(); });
   $main.querySelector('#demand').addEventListener('change', (e) => { state.demand = Number(e.target.value); render(); });
-  $main.querySelector('#reset').addEventListener('click', () => { state.steps = defaultCellSteps(state.cellSel, state.selection); state.dtApplied = {}; state.hours = HOURS; state.demand = curCell().demand; render(); });
+  $main.querySelector('#reset').addEventListener('click', () => { for (const x of state.steps) delete state.dtApplied[x.name]; state.steps = defaultCellSteps(state.cellSel, state.selection); state.hours = HOURS; state.demand = curCell().demand; render(); });
   bindCapaSeg();
 }
 
