@@ -280,3 +280,16 @@ test('기간 요약: 기간·근무조로 거르고 설비·알람·시간대를
   assert.equal(stopSummary({ A: [[3600, 3700, 'B', 'E']] }, { offsetS: 8 * H }).peakHour, 9);
   assert.throws(() => stopSummary(stops, { fromDay: 2, toDay: 1 }));
 });
+
+test('기간 요약: 근무조·일자 경계를 넘는 고장은 겹치는 시간만 더함', async () => {
+  const { stopSummary } = await import('../src/statelog.js');
+  const H = 3600;
+  const stops = { A: [[19 * H + 59 * 60, 20 * H + 59 * 60, 'B', 'E-1'], [23 * H + 30 * 60, 24 * H + 30 * 60, 'B', 'E-2']] };
+  const day = stopSummary(stops, { fromDay: 0, toDay: 1, shift: 'day' });
+  const night = stopSummary(stops, { fromDay: 0, toDay: 1, shift: 'night' });
+  assert.equal(day.n, 1); assert.ok(Math.abs(day.min - 1) < 1e-9);
+  assert.equal(night.n, 1); assert.ok(Math.abs(night.min - (59 + 60)) < 1e-9);
+  // 전날 시작해 다음 날로 넘어온 고장: 다음 날만 고르면 건수 0, 시간 30 min
+  const d1 = stopSummary(stops, { fromDay: 1, toDay: 1 });
+  assert.equal(d1.n, 0); assert.ok(Math.abs(d1.min - 30) < 1e-9);
+});
