@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Line CAPA Simulator — 라인 CAPA·설비 교체 시뮬레이터</title>
+<meta name="description" content="반도체·PCB 후공정 설비 5대(싱귤레이션 쏘, 테스트 핸들러, 솔더 인쇄기·리플로우·AOI 라인)를 예시로, 설비·유닛을 바꾸면 CAPA·병목·Takt time이 어떻게 바뀌는지 계산합니다. 모든 수치는 합성 데이터입니다.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="주 메뉴">
+    <div class="brand">Line CAPA Simulator</div>
+    <div class="brand-sub">라인 CAPA·설비 교체 시뮬레이터 · 데모</div>
+    <p class="side-note">설비 5대(일체형 2대 + 연결 라인 3대)의 동작 순서는 공개 특허·장비 소개 자료의 일반 흐름으로 만든 가정값입니다. 실제 라인 데이터나 특정 회사 설비가 아닙니다.</p>
+    <p class="side-note">흐름: 설비 교체 → 라인 CAPA·시뮬레이션 → 설비 동작 분석 → 비가동 분석</p>
+  </nav>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<script type="module" src="src/app.js"></script>
+<noscript>이 페이지는 JavaScript가 필요합니다.</noscript>
+</body>
+</html>
