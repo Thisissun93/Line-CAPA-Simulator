@@ -171,7 +171,7 @@ export function compareSwap({ cell, slots, models, before, after, hours, overrid
   for (const x of inner) if (Math.abs(x.afterCtS - x.beforeCtS) < 1e-9 && findModel(models, after[x.slot]).costM > 0) warnings.push(`${findModel(models, after[x.slot]).name}: 설비 CT가 그대로입니다(바꾼 유닛이 설비 안 병목이 아님).`);
   if (B.capacity < cell.demand) warnings.push(`교체 후에도 수요 대비 ${Math.round(cell.demand - B.capacity).toLocaleString('ko-KR')} 개/월 부족합니다.`);
   const checks = changed.flatMap((sid) => fitChecks(slots[sid], findModel(models, after[sid])).map((c) => ({ ...c, slot: sid })));
-  return { before: A, after: B, changed, costM, alone, sellGain, gainWon, paybackMonths, inner, warnings, checks, stepsBefore: sa, stepsAfter: sb };
+  return { before: A, after: B, afterSel: after, changed, costM, alone, sellGain, gainWon, paybackMonths, inner, warnings, checks, stepsBefore: sa, stepsAfter: sb };
 }
 
 // 교체 전·후 동적 시뮬레이션(같은 seed = 공통 난수로 짝지어 차이의 신뢰구간을 낸다)

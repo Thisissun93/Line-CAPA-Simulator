@@ -187,3 +187,17 @@ test('타이머 하나씩 CT 효과: 병목 유닛 타이머만 CT를 줄이고,
   assert.equal(out.find((t) => t.eq === '없는 설비').ctBefore, null);
   assert.equal(out.find((t) => t.step.endsWith('X')).ctGainS, 0);
 });
+
+test('여러 자리를 한 번에 바꾸면 투자비는 자리별 합, 병목은 둘 다 바꾼 상태로 계산', () => {
+  const cell = CELLS.find((c) => c.slots.includes('AOI') && c.slots.includes('PRT'));
+  const aoiB = MODELS.find((m) => m.slot === 'AOI' && m.id !== DEFAULT_SELECTION.AOI && !m.base);
+  const prtF = MODELS.find((m) => m.slot === 'PRT' && m.id !== DEFAULT_SELECTION.PRT);
+  const both = { ...DEFAULT_SELECTION, AOI: aoiB.id, PRT: prtF.id };
+  const r2 = compareSwap({ cell, slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: both, hours: HOURS });
+  const rA = compareSwap({ cell, slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: { ...DEFAULT_SELECTION, AOI: aoiB.id }, hours: HOURS });
+  const rP = compareSwap({ cell, slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: { ...DEFAULT_SELECTION, PRT: prtF.id }, hours: HOURS });
+  assert.deepEqual(r2.changed.sort(), ['AOI', 'PRT']);
+  assert.ok(Math.abs(r2.costM - (rA.costM + rP.costM)) < 1e-9);
+  assert.ok(r2.after.capacity >= Math.max(rA.after.capacity, rP.after.capacity) - 1e-9);
+  assert.equal(r2.afterSel.AOI, aoiB.id);
+});
