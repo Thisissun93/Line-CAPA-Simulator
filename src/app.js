@@ -7,7 +7,7 @@ import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRe
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
 import { AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
-import { cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
+import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
 import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, TL_COLOR, TL_LABEL } from './charts.js';
 
@@ -1543,7 +1543,7 @@ function cellWhy(c) {
   const sid = c.slots[bi]; const model = state.selection[sid];
   let inner = null;
   // 설비 안 병목 유닛은 지금 단계 CT가 그 설비 동작 분석 CT와 같을 때만 원인으로 든다(화면에서 CT를 고쳤거나 다른 Sequence를 반영했으면 근거가 다름)
-  try { const mc = modelCt(MODELS, model); const cur = lc.rows[bi].ctMin * 60; if (mc.kind === 'sequence' && mc.innerNext && Math.abs(cur - mc.ctS) <= 1e-6 * Math.max(1, mc.ctS)) inner = { unit: mc.innerBottleneck, nextS: mc.innerNext.s }; } catch { /* 계산 못 하면 생략 */ }
+  try { const ic = innerImprovedCt(MODELS, model); const cur = lc.rows[bi].ctMin * 60; if (ic && Math.abs(cur - ic.ctS) <= 1e-6 * Math.max(1, ic.ctS)) inner = { unit: ic.unit, improvedCtS: ic.improvedCtS }; } catch { /* 계산 못 하면 생략 */ }
   let loss = []; let alarm = null;
   const r = state.loss.res;
   const lm = LOG_MACHINES.find((m) => m.slot === sid);
@@ -1564,19 +1564,20 @@ function whyText(w) {
 }
 function cellBars(whys, selId) {
   const W = 1000; const L = 190; const R = 250; const rowH = 46; const plotW = W - L - R;
-  const M = Math.max(1.2, ...whys.map((w) => w.capacity / Math.max(1, w.demand)));
+  const ratioOf = (w) => (w.demand > 0 ? w.capacity / w.demand : null); // 수요 0인 셀은 비율 없음(눈금에서 뺌)
+  const M = Math.min(3, Math.max(1.2, ...whys.map(ratioOf).filter((v) => v !== null)));
   const x = (v) => L + (v / M) * plotW;
   const p = [`<line x1="${x(1)}" y1="4" x2="${x(1)}" y2="${whys.length * rowH + 6}" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3"/><text x="${x(1)}" y="${whys.length * rowH + 20}" text-anchor="middle" font-size="12" fill="#dc2626">수요 100 %</text>`];
   whys.forEach((w, i) => {
-    const y = 8 + i * rowH; const ratio = w.capacity / Math.max(1, w.demand); const short = ratio < 1;
+    const y = 8 + i * rowH; const ratio = ratioOf(w); const short = ratio !== null && ratio < 1;
     p.push(`<g data-repcell="${esc(w.cell.id)}" role="button" tabindex="0" style="cursor:pointer" aria-label="${esc(w.cell.name)} 왜 부족한가 보기">
       <title>${esc(whyText(w))}\n(누르면 자세히)</title>
       <rect x="0" y="${y - 4}" width="${W}" height="${rowH - 2}" rx="6" fill="${w.cell.id === selId ? '#eff6ff' : 'transparent'}"/>
       <text x="${L - 10}" y="${y + 12}" text-anchor="end" font-size="14" font-weight="700" fill="#0f172a">${esc(w.cell.name.split('·')[0].trim())}</text>
       <text x="${L - 10}" y="${y + 29}" text-anchor="end" font-size="11" fill="#64748b">병목 ${esc(w.bottleneck)}</text>
       <rect x="${L}" y="${y}" width="${plotW}" height="26" rx="4" fill="#f1f5f9"/>
-      <rect x="${L}" y="${y}" width="${Math.max(2, x(Math.min(ratio, M)) - L)}" height="26" rx="4" fill="${short ? '#dc2626' : '#16a34a'}"/>
-      <text x="${x(Math.min(ratio, M)) + 8}" y="${y + 18}" font-size="13" font-weight="700" fill="${short ? '#b91c1c' : '#15803d'}">${Math.round(ratio * 100)} %</text>
+      ${ratio === null ? `<text x="${L + 8}" y="${y + 18}" font-size="12" fill="#64748b">수요 0 · 비율 없음</text>` : `<rect x="${L}" y="${y}" width="${Math.max(2, x(Math.min(ratio, M)) - L)}" height="26" rx="4" fill="${short ? '#dc2626' : '#16a34a'}"/>
+      <text x="${x(Math.min(ratio, M)) + 8}" y="${y + 18}" font-size="13" font-weight="700" fill="${short ? '#b91c1c' : '#15803d'}">${Math.round(ratio * 100)} %${ratio > M ? ' ›' : ''}</text>`}
       <text x="${W - R + 20}" y="${y + 12}" font-size="12" fill="#0f172a">${int(w.capacity)} / ${int(w.demand)} ${esc(w.cell.unit)}/월</text>
       <text x="${W - R + 20}" y="${y + 29}" font-size="12" font-weight="700" fill="${short ? '#b91c1c' : '#15803d'}">${short ? `부족 ${int(w.shortfall)} ${esc(w.cell.unit)}/월 · 원인 보기 ›` : '수요 충족'}</text></g>`);
   });
@@ -1613,7 +1614,7 @@ function renderReport() {
   const td = today();
   const whys = []; const errs = [];
   for (const c of CELLS) { try { whys.push(cellWhy(c)); } catch (e) { errs.push(`${c.name}: ${e.message}`); } }
-  const worst = whys.reduce((a, w) => (!a || w.capacity / Math.max(1, w.demand) < a.capacity / Math.max(1, a.demand) ? w : a), null);
+  const worst = whys.filter((w) => w.demand > 0).reduce((a, w) => (!a || w.capacity / w.demand < a.capacity / a.demand ? w : a), null);
   const selW = whys.find((w) => w.cell.id === state.repCell) || worst;
   const sorted = [...A].sort((x, y) => (isDone(x) - isDone(y)) || ((daysLeft(x, td) ?? 1e9) - (daysLeft(y, td) ?? 1e9)));
   const overdue = A.filter((x) => !isDone(x) && (daysLeft(x, td) ?? 1) < 0).length;

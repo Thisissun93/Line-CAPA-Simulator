@@ -226,3 +226,20 @@ export function timerItemEffects(timers, machines, models) {
   for (const t of timers) if (!seen.has(`${t.eq}|${t.step}`)) out.push({ ...t, ctBefore: null, ctGainS: 0, match: false });
   return out;
 }
+
+// 설비 안 병목을 다음 병목 수준까지 줄였을 때의 설비 CT[s/개]를 다시 계산(근사 대신 Sequence 재분석).
+// 동시 진행 = 병목 유닛의 동작 시간, 1개씩 처리 = 병목 자원의 동작 시간을 (다음 병목 ÷ 지금) 비율로 줄인다.
+export function innerImprovedCt(models, id) {
+  const mc = modelCt(models, id);
+  if (mc.kind !== 'sequence' || !mc.innerNext) return null;
+  const steps = modelSteps(models, id);
+  const an = mc.an;
+  const bnName = mc.innerBottleneck;
+  const cur = an.pipeline ? an.unitSpans.find((u) => u.unit === bnName)?.perPartS : an.units.find((u) => u.unit === bnName)?.loadS;
+  if (!(cur > 0) || !(mc.innerNext.s < cur)) return null;
+  const k = mc.innerNext.s / cur;
+  const mine = (s) => (an.pipeline ? s.unit === bnName : resOf(s) === bnName);
+  const ov = Object.fromEntries(steps.filter(mine).map((s) => [s.step, Math.max(1e-6, s.timeS * k)]));
+  const after = analyzeSequence(steps, ov, { pipeline: an.pipeline }).ctS;
+  return { unit: bnName, ctS: mc.ctS, improvedCtS: Math.min(mc.ctS, after) };
+}

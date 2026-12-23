@@ -112,7 +112,7 @@ export function daysLeft(it, today) {
 
 // ---- 왜 CAPA가 부족한가: 원인을 풀면 라인이 얼마나 늘어나나[개/월]로 순위 ----
 // 늘어나는 양 = min(그 원인만 풀었을 때 병목 단계 처리능력, 다음 병목 단계 처리능력, 수요) − 지금 CAPA (라인은 다음 병목·수요에서 막힘)
-// rows = lineCapacity().rows(ctMin[min/개·대], machines, availability, reworkRate, capacity), inner = 설비 안 병목 {unit, ctS, nextS}
+// rows = lineCapacity().rows(ctMin[min/개·대], machines, availability, reworkRate, capacity), inner = 설비 안 병목 {unit, improvedCtS}
 // loss = 로그에서 본 병목 설비 손실 [{label, hPerMonth}] (월 환산), alarm = 가장 큰 고장 {code, n, min}
 export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm = null }) {
   if (!rows?.length) throw new Error('단계가 없습니다.');
@@ -125,7 +125,8 @@ export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm =
   const availLoss = b.capacity / Math.max(1e-9, b.availability) - b.capacity;
   if (availLoss > 0) out.push({ key: 'avail', title: `가동률 ${Math.round(b.availability * 100)} %`, lossPerMonth: availLoss, detail: loss.length ? `로그상 가장 큰 손실: ${loss.slice(0, 2).map((l) => `${l.label} ${l.hPerMonth.toFixed(1)} h/월`).join(', ')}` : '서 있는 시간의 원인은 ④ 손실 발굴에서 확인', view: 'loss' });
   // 2) 설비 안 병목 유닛: 그 유닛만 다음 유닛 수준으로 줄였을 때 늘어나는 양
-  if (inner && inner.nextS > 0 && inner.nextS < ctS) out.push({ key: 'inner', title: `설비 안 병목 유닛 '${inner.unit}'`, lossPerMonth: b.capacity * (ctS / inner.nextS) - b.capacity, detail: `CT ${ctS.toFixed(1)} s 중 이 유닛이 정함 · 다음 유닛은 ${inner.nextS.toFixed(1)} s`, view: 'seq' });
+  // inner.improvedCtS = 그 유닛·자원을 다음 병목 수준까지 줄이고 Sequence를 다시 분석한 설비 CT[s/개]
+  if (inner && inner.improvedCtS > 0 && inner.improvedCtS < ctS) out.push({ key: 'inner', title: `설비 안 병목 '${inner.unit}'`, lossPerMonth: b.capacity * (ctS / inner.improvedCtS) - b.capacity, detail: `다음 병목 수준까지 줄이면 설비 CT ${ctS.toFixed(1)} → ${inner.improvedCtS.toFixed(1)} s (Sequence 재계산)`, view: 'seq' });
   // 3) 재작업
   if (b.reworkRate > 0) out.push({ key: 'rework', title: `재작업 ${(b.reworkRate * 100).toFixed(1)} %`, lossPerMonth: b.capacity * b.reworkRate, detail: '같은 설비를 두 번 쓰는 양', view: 'line' });
   // 4) 가장 큰 고장 알람(로그)

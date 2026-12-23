@@ -201,3 +201,12 @@ test('여러 자리를 한 번에 바꾸면 투자비는 자리별 합, 병목�
   assert.ok(r2.after.capacity >= Math.max(rA.after.capacity, rP.after.capacity) - 1e-9);
   assert.equal(r2.afterSel.AOI, aoiB.id);
 });
+
+test('설비 안 병목 개선 CT는 Sequence 재분석 값(1개씩 처리 설비는 다음 자원 부하보다 큼)', async () => {
+  const { innerImprovedCt, modelCt } = await import('../src/layout.js');
+  const r = innerImprovedCt(MODELS, 'AOI-A');
+  const mc = modelCt(MODELS, 'AOI-A');
+  assert.ok(r.improvedCtS < r.ctS);
+  assert.ok(r.improvedCtS > mc.innerNext.s); // 나머지 직렬 동작 시간이 남음
+  assert.equal(innerImprovedCt(MODELS, 'RFL-8'), null); // 연속 설비
+});

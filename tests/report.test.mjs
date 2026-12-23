@@ -50,7 +50,7 @@ test('왜 부족한가: 라인 증가량으로 순위(다음 병목·수요 한�
   // 1대 · 600 h · 가동률 0.9 · 재작업 0.02 · CT 0.5 min(30 s)
   const cap = (ct, a, rw, m = 1) => m * 600 * 60 * a / (ct * (1 + rw));
   const rows = [{ name: 'A', ctMin: 0.5, machines: 1, availability: 0.9, reworkRate: 0.02, capacity: cap(0.5, 0.9, 0.02) }, { name: 'B', ctMin: 0.4, machines: 1, availability: 0.95, reworkRate: 0, capacity: cap(0.4, 0.95, 0) }];
-  const w = whyShort({ rows, demand: 80000, hours: 600, inner: { unit: '카메라', nextS: 20 }, loss: [{ label: '고장', hPerMonth: 30 }], alarm: { code: 'E-1', n: 5, min: 100, minPerMonth: 200 } });
+  const w = whyShort({ rows, demand: 80000, hours: 600, inner: { unit: '카메라', improvedCtS: 20 }, loss: [{ label: '고장', hPerMonth: 30 }], alarm: { code: 'E-1', n: 5, min: 100, minPerMonth: 200 } });
   assert.equal(w.bottleneck, 'A');
   assert.ok(w.top.length <= 3);
   for (let i = 1; i < w.all.length; i++) assert.ok(w.all[i - 1].lineGain >= w.all[i].lineGain);
