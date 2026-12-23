@@ -189,14 +189,18 @@ export function timerCtEffect(timers, machines, models) {
     if (!m || m.kind !== 'sequence') return null;
     const steps = modelSteps(models, model);
     const ids = new Set(steps.map((s) => s.step));
-    const mine = timers.filter((t) => t.eq === eq && ids.has(t.step) && t.reduceS > 0);
-    if (!mine.length) return null;
+    // 올린 타이머 설정값이 동작 Sequence 시간과 다르면 기준이 달라 CT 효과를 낼 수 없다 → 빼고 건수만 알린다
+    const cand = timers.filter((t) => t.eq === eq && ids.has(t.step) && t.reduceS > 0);
+    const same = (t) => Math.abs(t.setpointS - steps.find((s) => s.step === t.step).timeS) <= 1e-6 * Math.max(1, t.setpointS);
+    const mine = cand.filter(same);
+    const mismatch = cand.length - mine.length;
+    if (!mine.length) return mismatch ? { eq, model, before: null, safe: null, all: null, items: 0, mismatch } : null;
     const opt = { pipeline: modelPipeline(models, m) };
     const timeOf = (id) => steps.find((s) => s.step === id).timeS;
     const ov = (list) => Object.fromEntries(list.map((t) => [t.step, Math.max(1e-6, timeOf(t.step) - t.reduceS)]));
     const before = analyzeSequence(steps, {}, opt).ctS;
     const safe = analyzeSequence(steps, ov(mine.filter((t) => !t.quality)), opt).ctS;
     const all = analyzeSequence(steps, ov(mine), opt).ctS;
-    return { eq, model, before, safe, all, items: mine.length };
+    return { eq, model, before, safe, all, items: mine.length, mismatch };
   }).filter(Boolean);
 }

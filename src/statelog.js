@@ -30,6 +30,7 @@ export const LOSS_BUCKETS = {
   starved: { label: '자재 대기(앞 공정)', owner: '생산관리' },
   blocked: { label: '배출 대기(뒤 공정)', owner: '생산관리' },
   idle_other: { label: '기타 대기(작업자 부재·자재 없음)', owner: '제조' },
+  idle_unknown: { label: '대기 · 원인 미확인(앞뒤 설비 로그 없음)', owner: '생산관리' },
 };
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -122,12 +123,15 @@ function countAt(iv, t) {
 function firstAfter(c, t) { let lo = 0; let hi = c.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (c[mid][0] <= t) lo = mid + 1; else hi = mid; } return lo; }
 export function inferIdle(byEq, line = []) {
   const idx = new Map(line.map((x, i) => [x.eq, i]));
+  // 설정된 라인 순서를 그대로 쓴다. 바로 앞·뒤 설비 로그가 없으면 그쪽 판정을 할 수 없으므로 'unknown'(원인 미확인)으로 남긴다.
   const causeAt = (i, iv, t) => {
-    const prev = i > 0 ? byEq.get(line[i - 1].eq) : null;
-    const next = i < line.length - 1 ? byEq.get(line[i + 1].eq) : null;
+    const needPrev = i > 0; const needNext = i < line.length - 1;
+    const prev = needPrev ? byEq.get(line[i - 1].eq) : null;
+    const next = needNext ? byEq.get(line[i + 1].eq) : null;
     const mine = countAt(iv, t);
     if (prev && countAt(prev, t) - mine <= 0) return 'starved';
     if (next && mine - countAt(next, t) >= line[i + 1].bufferBefore) return 'blocked';
+    if ((needPrev && !prev) || (needNext && !next)) return 'unknown';
     return 'other';
   };
   for (const [eq, iv] of byEq) {
@@ -189,14 +193,14 @@ export function analyzeStates(byEq, { thresholdS = null, procAlarms = [], offset
   const procSet = new Set(procAlarms);
   const out = [];
   for (const [eq, iv] of byEq) {
-    const h = { run: 0, warn: 0, micro: 0, bm: 0, pm: 0, setup: 0, starved: 0, blocked: 0, idle_other: 0 };
+    const h = { run: 0, warn: 0, micro: 0, bm: 0, pm: 0, setup: 0, starved: 0, blocked: 0, idle_other: 0, idle_unknown: 0 };
     const pareto = new Map();
-    const heat = Array.from({ length: 8 }, () => new Array(24).fill(0)); // [일차][시] 짧은 정지 횟수(시작 시각이 0시가 아니면 8일차까지)
+    const heat = []; // [일차][시] 짧은 정지 횟수 — 로그 기간만큼 늘어남
     let microN = 0; let microProcH = 0;
     for (const it of iv) {
       const d = (it.end - it.start) / 3600;
       if (it.state === 'RUN') { if (it.light === 'Y') h.warn += d; else h.run += d; continue; }
-      if (it.state === 'IDLE') { h[it.cause === 'starved' ? 'starved' : it.cause === 'blocked' ? 'blocked' : 'idle_other'] += d; continue; }
+      if (it.state === 'IDLE') { h[it.cause === 'starved' ? 'starved' : it.cause === 'blocked' ? 'blocked' : it.cause === 'unknown' ? 'idle_unknown' : 'idle_other'] += d; continue; }
       if (it.reason === 'PM') { h.pm += d; continue; }
       if (it.reason === 'SETUP') { h.setup += d; continue; }
       if (it.end - it.start < th.thresholdS) {
@@ -205,7 +209,8 @@ export function analyzeStates(byEq, { thresholdS = null, procAlarms = [], offset
         const p = pareto.get(it.alarm || '(코드 없음)') || { code: it.alarm || '(코드 없음)', n: 0, h: 0 };
         p.n++; p.h += d; pareto.set(p.code, p);
         const day = Math.floor((it.start + offsetS) / 86400); const hour = Math.floor(((it.start + offsetS) % 86400) / 3600); // 실제 시계 기준(로그 시작 시각 반영)
-        if (day < 8) heat[day][hour]++;
+        while (heat.length <= day) heat.push(new Array(24).fill(0));
+        heat[day][hour]++;
       } else h.bm += d;
     }
     const total = Object.values(h).reduce((a, b) => a + b, 0);
@@ -282,13 +287,17 @@ export function activeBottleneck(byEq, eqs, t0, t1) {
   const pts2 = [...cut2].sort((p, q) => p - q);
   const sole = Object.fromEntries(eqs.map((e) => [e, 0]));
   const shift = Object.fromEntries(eqs.map((e) => [e, 0]));
-  let si = 0;
+  shiftIv.sort((p, q) => p.a - q.a);
+  let si = 0; let vi = 0; let act = [];
   for (let k = 0; k < pts2.length - 1; k++) {
     const a = pts2[k]; const b = pts2[k + 1];
     while (si < segs.length && segs[si].end <= a) si++;
     const owner = si < segs.length && segs[si].start <= a ? segs[si].eq : null;
+    // 끝점을 훑으며 지금 걸쳐 있는 이동 구간만 유지(전체를 매번 다시 보지 않음)
+    while (vi < shiftIv.length && shiftIv[vi].a <= a) act.push(shiftIv[vi++]);
+    if (act.length) act = act.filter((v) => v.b > a);
     const involved = new Set();
-    for (const v of shiftIv) if (v.a <= a && v.b >= b) for (const e of v.eqs) involved.add(e);
+    for (const v of act) for (const e of v.eqs) involved.add(e);
     if (involved.size) { for (const e of involved) shift[e] += (b - a) / involved.size; } else if (owner) sole[owner] += b - a;
   }
   const span = t1 - t0;
@@ -423,7 +432,7 @@ export function ownerMap(st, mt, ownerOf = Object.fromEntries(Object.entries(LOS
   for (const e of st.equipment) {
     b.micro_proc += e.microProcH; b.micro_eq += e.h.micro - e.microProcH;
     b.pm += e.h.pm; b.setup += e.h.setup;
-    if (!skip.has(e.eq)) { b.starved += e.h.starved; b.blocked += e.h.blocked; b.idle_other += e.h.idle_other; }
+    if (!skip.has(e.eq)) { b.starved += e.h.starved; b.blocked += e.h.blocked; b.idle_other += e.h.idle_other; b.idle_unknown += e.h.idle_unknown; }
   }
   let bmTotal = st.equipment.reduce((a, e) => a + e.h.bm, 0);
   for (const s of mt.stops) {
@@ -452,7 +461,7 @@ export function generateLog({ machines, line = [], operators, days = 7, seed = 7
     ...m, proc: 0, hold: false, cnt: 0, stopEnd: -1, stopReason: '', stopAlarm: '', last: '', warnEnd: -1,
     nextMicro: expo(u, 3600 / m.microPerH), nextBm: expo(u, 3600 / m.bmPerH), nextYellow: expo(u, 3600 / (m.yellowPerH || 1e-9)), nextOut: m.outPerH ? expo(u, 3600 / m.outPerH) : Infinity, outEnd: -1,
     bmWarn: -1,
-    planned: (m.planned || []).flatMap((p) => { const ts = []; for (let t = p.firstH * 3600; t < T; t += p.everyH * 3600) ts.push({ t, dur: p.durMin * 60, reason: p.reason }); return ts; }), pi: 0,
+    planned: (m.planned || []).flatMap((p) => { const ts = []; for (let t = p.firstH * 3600; t < T; t += p.everyH * 3600) ts.push({ t, dur: p.durMin * 60, reason: p.reason }); return ts; }).sort((a, b) => a.t - b.t), pi: 0, // 여러 일정을 시각 순으로
   }));
   const rows = [];
   const truth = [];
@@ -547,7 +556,7 @@ export function logHistogram(durS, bins = 30, lo = 10, hi = 10000) {
 export function minuteBands(iv, endT, thresholdS, offsetS = 0) {
   const n = Math.ceil(endT / 60);
   const acc = Array.from({ length: n }, () => ({}));
-  const code = (it) => (it.state === 'RUN' ? (it.light === 'Y' ? 'Y' : 'R') : it.state === 'IDLE' ? (it.cause === 'starved' ? 'S' : it.cause === 'blocked' ? 'K' : 'O') : it.reason === 'PM' || it.reason === 'SETUP' ? 'P' : it.end - it.start < thresholdS ? 'M' : 'B');
+  const code = (it) => (it.state === 'RUN' ? (it.light === 'Y' ? 'Y' : 'R') : it.state === 'IDLE' ? (it.cause === 'starved' ? 'S' : it.cause === 'blocked' ? 'K' : it.cause === 'unknown' ? 'U' : 'O') : it.reason === 'PM' || it.reason === 'SETUP' ? 'P' : it.end - it.start < thresholdS ? 'M' : 'B');
   for (const it of iv) {
     const c = code(it);
     for (let m = Math.floor(it.start / 60); m < n && m * 60 < it.end; m++) {
@@ -565,13 +574,15 @@ export function analyzeLoss({ csv, timerCsv = '', line = [], procAlarms = [], th
   if (!p.rows.length) return { errors: p.errors.length ? p.errors : ['읽을 수 있는 로그 행이 없습니다.'] };
   const endT = p.rows[p.rows.length - 1].t;
   if (!(endT > 0)) return { errors: ['로그 기간이 0입니다.'] };
-  const byEq = inferIdle(toIntervals(p.rows, endT), line.filter((x) => p.rows.some((r) => r.eq === x.eq)));
+  const byEq = inferIdle(toIntervals(p.rows, endT), line);
+  if (!byEq.size) return { errors: [...p.errors.slice(0, 20), '상태(state) 행으로 만든 구간이 없습니다. 설비마다 상태 행이 두 개 이상(서로 다른 시각) 있어야 합니다.'] };
   const offsetS = Math.round(((p.base / 1000) % 86400 + 86400) % 86400); // 로그 시작 시각(하루 중 초)
   const shiftOf = (t) => defaultShift(t + offsetS);
   const st = analyzeStates(byEq, { thresholdS, procAlarms, offsetS });
   const th = st.threshold.thresholdS;
-  const lineEqs = line.map((x) => x.eq).filter((e) => byEq.has(e));
-  const ab = lineEqs.length >= 2 ? activeBottleneck(byEq, lineEqs, 0, endT) : null;
+  // 순간 병목은 설정된 라인 설비가 모두 로그에 있을 때만 구한다(가운데 설비가 빠지면 이웃 관계가 깨짐)
+  const lineEqs = line.map((x) => x.eq);
+  const ab = lineEqs.length >= 2 && lineEqs.every((e) => byEq.has(e)) ? activeBottleneck(byEq, lineEqs, 0, endT) : null;
   const mainBn = ab ? [...ab.shares].sort((a, b) => b.total - a.total)[0].eq : null;
   const mt = mttrBreakdown(p.rows, byEq, { thresholdS: th, shiftOf });
   // 순간 병목을 못 구하면(라인 설비가 1대뿐 등) 비병목을 정할 수 없으므로 대기를 빼지 않는다

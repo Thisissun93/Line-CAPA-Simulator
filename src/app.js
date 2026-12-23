@@ -1144,9 +1144,9 @@ function download(name, text, type) {
 // ---------- 손실 발굴(설비 상태 로그) ----------
 const EQ_COLOR = { '솔더 인쇄기': '#1d4ed8', '리플로우': '#7c3aed', 'AOI 검사기': '#dc2626', '싱귤레이션 쏘': '#0891b2', '테스트 핸들러': '#ea580c' };
 const eqColor = (e) => EQ_COLOR[e] || '#475569';
-const BUCKET_COLOR = { bm_people: '#f43f5e', bm_fix: '#b91c1c', bm_restart: '#fb7185', micro_eq: '#f97316', micro_proc: '#fdba74', pm: '#7c3aed', setup: '#a78bfa', starved: '#94a3b8', blocked: '#c4b5fd', idle_other: '#cbd5e1' };
+const BUCKET_COLOR = { bm_people: '#f43f5e', bm_fix: '#b91c1c', bm_restart: '#fb7185', micro_eq: '#f97316', micro_proc: '#fdba74', pm: '#7c3aed', setup: '#a78bfa', starved: '#94a3b8', blocked: '#c4b5fd', idle_other: '#cbd5e1', idle_unknown: '#fde68a' };
 const SEG_COLOR = { cog: '#fca5a5', travel: '#ef4444', diag: '#f59e0b', repair: '#b45309', restart: '#64748b' };
-const TIME_PARTS = [['run', '가동', '#16a34a'], ['warn', '경고 중 가동', '#facc15'], ['micro', '짧은 정지', '#f97316'], ['bm', '고장', '#dc2626'], ['pm', 'PM', '#7c3aed'], ['setup', '모델 교체', '#a78bfa'], ['starved', '자재 대기', '#94a3b8'], ['blocked', '배출 대기', '#c4b5fd'], ['idle_other', '기타 대기', '#e2e8f0']];
+const TIME_PARTS = [['run', '가동', '#16a34a'], ['warn', '경고 중 가동', '#facc15'], ['micro', '짧은 정지', '#f97316'], ['bm', '고장', '#dc2626'], ['pm', 'PM', '#7c3aed'], ['setup', '모델 교체', '#a78bfa'], ['starved', '자재 대기', '#94a3b8'], ['blocked', '배출 대기', '#c4b5fd'], ['idle_other', '기타 대기', '#e2e8f0'], ['idle_unknown', '원인 미확인 대기', '#fde68a']];
 const timerNames = Object.fromEntries(LOG_MACHINES.flatMap((m) => { try { return modelSteps(MODELS, m.model).map((s) => [`${m.eq}|${s.step}`, s.action]); } catch { return []; } }));
 
 function runLoss(kind, csv) {
@@ -1168,12 +1168,14 @@ function renderLoss() {
   const r = L.res;
   const mf = r ? state.hours / r.logHours : 1; // 월 환산은 지금 월 가동 시간으로(분석 후 바꿔도 맞게)
   let body = '';
-  if (r) {
+  if (r && r.equipment?.length) {
     const owners = groupOwners(r.owners.buckets, L.ownerOf);
     const top = owners[0];
     const microH = r.equipment.reduce((a, e) => a + e.h.micro, 0);
     const people = r.mttr.peopleMin / 60;
-    const eff = timerCtEffect(r.timers, LOG_MACHINES, MODELS);
+    const effAll = timerCtEffect(r.timers, LOG_MACHINES, MODELS);
+    const eff = effAll.filter((x) => x.before !== null);
+    const mism = effAll.reduce((a, x) => a + (x.mismatch || 0), 0);
     const bestT = eff.reduce((a, x) => (!a || (x.before - x.all) / x.before > (a.before - a.all) / a.before ? x : a), null);
     const bn = r.bottleneck;
     const bnTop = bn ? [...bn.shares].sort((a, b) => b.total - a.total)[0] : null;
@@ -1224,7 +1226,7 @@ function renderLoss() {
         <span class="muted">${esc(eqSel.eq)} 짧은 정지 ${int(eqSel.microN)}회 · ${f1(eqSel.h.micro * mf)} h/월</span></div>
       <div class="two">
         <div><strong class="sub">알람 코드별 [h/월]</strong>${hbars(eqSel.pareto.slice(0, 6).map((p) => ({ label: p.code, segs: [{ v: p.h * mf, color: PROC_ALARMS.includes(p.code) ? '#fdba74' : '#f97316', name: PROC_ALARMS.includes(p.code) ? '공정 알람' : '설비 알람' }] })), { unit: 'h/월', labelW: 170, width: 520 })}${legend([['설비 알람', '#f97316'], ['공정 알람', '#fdba74']])}</div>
-        <div><strong class="sub">언제 많이 나나(일차 × 시각, 횟수)</strong>${heatmap(eqSel.heat.slice(0, days), { width: 520 })}</div>
+        <div><strong class="sub">언제 많이 나나(일차 × 시각, 횟수)</strong>${heatmap(Array.from({ length: days }, (_, d) => eqSel.heat[d] || new Array(24).fill(0)), { width: 520 })}</div>
       </div>
     </section>
 
@@ -1248,7 +1250,7 @@ function renderLoss() {
     <section class="card" aria-label="타이머 여유값">
       <div class="head"><h2>타이머 여유값 · 시운전 때 넉넉히 잡은 대기 시간</h2><span class="muted">○ 설정값(= 100 %) · ● 실제 최대 · 초록 = 줄일 수 있는 폭(실제 최대 × 1.2는 남김)</span></div>
       ${r.timers.length ? dumbbell(r.timers.map((t) => ({ label: `${t.eq} · ${t.name || t.step}`, setpoint: t.setpointS, max: t.maxS, keep: t.keepS, reduce: t.reduceS, text: t.safety ? '안전 항목 제외' : !t.classified ? '분류 필요(name 열에 동작 이름)' : t.reduceS > 0 ? `−${t.reduceS.toFixed(2)} s${t.quality ? ' · DOE 검증 필요' : ''}` : '여유 없음' }))) : '<p class="muted">타이머 로그가 없습니다.</p>'}
-      ${eff.length ? `<strong class="sub">설비 CT[s/개] · 전 = 현재, 후 = 검증 필요 항목까지 줄였을 때(괄호 안 = 품질 영향 없는 항목만)</strong>${beforeAfter(eff.map((x) => ({ label: `${x.eq} (${f1(x.safe)} s)`, a: x.before, b: x.all })), { unit: 's/개', lowerIsBetter: true, labelW: 190 })}<p class="muted" style="margin:0">CT가 줄지 않는 설비는 줄인 타이머가 병목 유닛·임계 경로 밖에 있는 경우입니다. 품질 영향(안정·판분리·건조 등) 표시 항목은 DOE 검증과 고객 변경 승인 확인 후 적용합니다.</p>` : ''}
+      ${eff.length ? `<strong class="sub">설비 CT[s/개] · 전 = 현재, 후 = 검증 필요 항목까지 줄였을 때(괄호 안 = 품질 영향 없는 항목만)</strong>${beforeAfter(eff.map((x) => ({ label: `${x.eq} (${f1(x.safe)} s)`, a: x.before, b: x.all })), { unit: 's/개', lowerIsBetter: true, labelW: 190 })}${mism ? `<p class="bad" style="margin:0">설정값이 동작 Sequence 시간과 다른 타이머 ${mism}건은 기준이 달라 CT 효과에서 뺐습니다.</p>` : ''}<p class="muted" style="margin:0">CT가 줄지 않는 설비는 줄인 타이머가 병목 유닛·임계 경로 밖에 있는 경우입니다. 품질 영향(안정·판분리·건조 등) 표시 항목은 DOE 검증과 고객 변경 승인 확인 후 적용합니다.</p>` : ''}
     </section>`;
   }
   $main.innerHTML = `

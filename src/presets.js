@@ -245,9 +245,9 @@ export const LOG_MACHINES = [
     planned: [{ reason: 'SETUP', firstH: 8, everyH: 12, durMin: 20 }] },
 ];
 export const LOG_LINE = [{ eq: '솔더 인쇄기', bufferBefore: 0 }, { eq: '리플로우', bufferBefore: 3 }, { eq: 'AOI 검사기', bufferBefore: 10 }];
-// 작업자(가상 ID): 팀별 [주간, 야간]. profile = 평균 대비 배율(심어 둔 패턴: OP-03 진단 1.8배, OP-04 이동 3.5배)
+// 작업자(가상 ID): 팀별 [주간, 야간]. profile = 평균 대비 배율(심어 둔 패턴: OP-03 진단 2.5배, OP-04 이동 3.5배)
 export const LOG_OPERATORS = {
-  A: [{ id: 'OP-01', profile: {} }, { id: 'OP-03', profile: { diag: 1.8 } }],
+  A: [{ id: 'OP-01', profile: {} }, { id: 'OP-03', profile: { diag: 2.5 } }],
   B: [{ id: 'OP-02', profile: {} }, { id: 'OP-04', profile: { travel: 3.5 } }],
 };
 export const PROC_ALARMS = LOG_MACHINES.flatMap((m) => m.microCodes.filter((c) => c.owner === '공정').map((c) => c.code));

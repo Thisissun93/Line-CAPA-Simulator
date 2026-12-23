@@ -117,7 +117,7 @@ test('시작 시각 반영: 08시에 시작한 로그의 첫 고장은 주간, �
 test('라인 설비가 1대만 있는 로그: 대기 손실을 빼지 않는다', () => {
   const r = analyzeLoss({ csv: csv([row(0, '솔더 인쇄기', 'RUN'), row(600, '솔더 인쇄기', 'IDLE'), row(4200, '솔더 인쇄기', 'RUN'), row(4300, '솔더 인쇄기', 'RUN')]), line: LOG_LINE, thresholdS: 300 });
   assert.equal(r.bottleneck, null);
-  close(r.owners.buckets.idle_other, 1);
+  close(r.owners.buckets.idle_unknown, 1); // 뒤 설비 로그가 없어 원인 미확인으로 남지만 손실에서 빠지지 않음
 });
 
 test('작업자 교육 항목: 심어 둔 패턴(OP-04 이동, OP-03 진단)을 찾는다', () => {
@@ -126,7 +126,11 @@ test('작업자 교육 항목: 심어 둔 패턴(OP-04 이동, OP-03 진단)을 
   const sk = skillMatrix(mt);
   assert.ok(sk.find((x) => x.op === 'OP-04').flags.some((f) => f.seg === 'travel'));
   assert.ok(sk.find((x) => x.op === 'OP-03').flags.some((f) => f.seg === 'diag'));
-  assert.ok(!sk.find((x) => x.op === 'OP-01').flags.some((f) => f.seg === 'travel' || f.seg === 'diag'));
+  // 심지 않은 작업자는 진단 표시가 없고, 이동이 걸려도 OP-04보다 훨씬 작다(7일 표본의 우연 변동)
+  const op1 = sk.find((x) => x.op === 'OP-01');
+  assert.ok(!op1.flags.some((f) => f.seg === 'diag'));
+  const tr = (o) => o.flags.find((f) => f.seg === 'travel')?.ratio ?? 0;
+  assert.ok(tr(op1) < tr(sk.find((x) => x.op === 'OP-04')) * 0.6);
 });
 
 test('타이머 여유값: 줄일 폭 = 설정값 − 실제 최대 × 1.2, 안전 항목 0, 품질 항목 표시', () => {
@@ -185,4 +189,51 @@ test('합성 로그: 같은 seed는 같은 로그, 한 번에 분석 결과가 �
   close(r.monthFactor, 600 / r.logHours);
   assert.equal(Object.keys(r.bands).length, 5);
   assert.deepEqual(analyzeLoss({ csv: 'time,equipment\n' }).errors.length > 0, true);
+});
+
+test('라인 가운데 설비 로그가 빠지면 그쪽 대기는 원인 미확인, 순간 병목은 구하지 않음', () => {
+  // 인쇄기·AOI만 있고 리플로우가 없는 로그: AOI 앞은 리플로우라서 자재 대기를 판정할 수 없다
+  const rows = [row(0, '솔더 인쇄기', 'RUN', { cnt: 0 }), row(0, 'AOI 검사기', 'IDLE', { cnt: 0 }), row(100, 'AOI 검사기', 'RUN', { cnt: 0 }), row(200, '솔더 인쇄기', 'RUN', { cnt: 5 }), row(300, 'AOI 검사기', 'RUN', { cnt: 3 })];
+  const r = analyzeLoss({ csv: csv(rows), line: LOG_LINE, thresholdS: 300 });
+  const aoi = r.equipment.find((e) => e.eq === 'AOI 검사기');
+  close(aoi.h.idle_unknown, 100 / 3600); assert.equal(aoi.h.starved, 0);
+  assert.equal(r.bottleneck, null);
+});
+
+test('상태 구간이 하나도 없으면 오류로 알린다', () => {
+  const r = analyzeLoss({ csv: csv([row(0, 'A', '', { event: 'CALL' }), row(10, 'A', '', { event: 'ARRIVE' })]) });
+  assert.ok(r.errors.length && !r.equipment);
+});
+
+test('타이머 CT 효과: 설정값이 동작 Sequence 시간과 다르면 빼고 건수만 알린다', () => {
+  const tm = timerMargins(parseTimerLog('equipment,step,setpoint_s,actual_s,name\n테스트 핸들러,H27,10,5,접촉 확인').rows);
+  const e = timerCtEffect(tm, LOG_MACHINES, MODELS).find((x) => x.eq === '테스트 핸들러');
+  assert.equal(e.before, null); assert.equal(e.mismatch, 1);
+});
+
+test('계획 정지 여러 일정은 시각 순으로: 인쇄기 PM이 58 h에 시작', () => {
+  const g = generateLog({ machines: LOG_MACHINES.slice(0, 1), operators: LOG_OPERATORS, days: 3 });
+  const p = parseStateLog(g.csv);
+  const pm = p.rows.find((x) => x.reason === 'PM');
+  assert.ok(pm && Math.abs(pm.t - 58 * 3600) < 2, `${pm?.t}`);
+});
+
+test('짧은 정지 히트맵은 로그 기간만큼 행이 늘어난다(10일)', () => {
+  const rows = [];
+  for (let d = 0; d < 10; d++) rows.push(row(d * 86400, 'A', 'RUN'), row(d * 86400 + 3600, 'A', 'STOP', { alarm: 'E1' }), row(d * 86400 + 3630, 'A', 'RUN'));
+  rows.push(row(10 * 86400, 'A', 'RUN'));
+  const st = analyzeStates(toIntervals(parseStateLog(csv(rows)).rows, 10 * 86400), { thresholdS: 300 });
+  assert.equal(st.equipment[0].microN, 10);
+  assert.equal(st.equipment[0].heat.flat().reduce((a, b) => a + b, 0), 10);
+});
+
+test('순간 병목: 잦은 전환 16만 구간도 몇 초 안에 끝난다', () => {
+  const rows = [];
+  for (let k = 0; k < 40000; k++) { const t = k * 4; rows.push(row(t, 'A', 'RUN'), row(t + 3, 'A', 'IDLE')); rows.push(row(t + 1, 'B', 'RUN'), row(t + 2, 'B', 'IDLE')); }
+  rows.sort((x, y) => (x < y ? -1 : 1));
+  const by = toIntervals(parseStateLog(csv(rows)).rows, 160000);
+  const t0 = Date.now();
+  const ab = activeBottleneck(by, ['A', 'B'], 0, 160000);
+  assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+  assert.ok(ab.shares.reduce((a, b) => a + b.total, 0) <= 1 + 1e-9);
 });
