@@ -224,3 +224,42 @@ export const SAMPLE_DT = `instruction,category,task,std_min,actual_min,samples,m
 솔더 페이스트 교체(개봉 후 사용 시간),소모품 교체,신규 페이스트 상온 해동·교반,10,10,40,수작업,Y,Y,,12,0,정지 전에 준비 가능
 솔더 페이스트 교체(개봉 후 사용 시간),소모품 교체,기존 페이스트 회수·폐기,5,6,40,수작업,Y,N,,12,0,
 솔더 페이스트 교체(개봉 후 사용 시간),소모품 교체,신규 페이스트 투입·롤 형성,5,5,40,수작업,Y,N,,12,0,`;
+
+// ---------- 손실 발굴 예시(합성): 설비 상태 로그 7일 ----------
+// equipment = 로그에 찍히는 설비 이름, model = 동작 분석 후보 id(타이머 여유값의 CT 효과 계산용)
+// microCodes.owner: 공정 = 공정 조건성 알람(공정기술), 설비 = 설비 알람(설비팀)
+export const LOG_MACHINES = [
+  { eq: '솔더 인쇄기', model: 'PRT-1', slot: 'PRT', team: 'B', ctS: 22.9, microPerH: 1.2, microCodes: [{ code: 'E-105 피듀셜 인식 실패', medianS: 60, owner: '공정' }, { code: 'E-110 보드 반입 지연', medianS: 45, owner: '설비' }, { code: 'E-131 페이스트 부족', medianS: 90, owner: '공정' }],
+    bmPerH: 0.08, bmCodes: [{ code: 'E-201 스퀴지 모터 과부하', repairMin: 25 }, { code: 'E-215 테이블 원점 이탈', repairMin: 35 }], warnBeforeBm: 0.6, yellowPerH: 0.15,
+    planned: [{ reason: 'SETUP', firstH: 6, everyH: 12, durMin: 25 }, { reason: 'PM', firstH: 58, everyH: 168, durMin: 120 }] },
+  { eq: '리플로우', model: 'RFL-8', slot: 'RFL', team: 'B', ctS: 20, ctJitter: 0.01, microPerH: 0.2, microCodes: [{ code: 'E-301 컨베이어 간격 경보', medianS: 40, owner: '설비' }],
+    bmPerH: 0.01, bmCodes: [{ code: 'E-410 히터 단선', repairMin: 60 }], warnBeforeBm: 0.8, yellowPerH: 0.05 },
+  { eq: 'AOI 검사기', model: 'AOI-A', slot: 'AOI', team: 'B', ctS: 25.2, microPerH: 2.0, microCodes: [{ code: 'E-213 반입 센서 미감지', medianS: 90, owner: '설비' }, { code: 'E-220 피듀셜 미인식', medianS: 60, owner: '공정' }],
+    bmPerH: 0.07, bmCodes: [{ code: 'E-501 카메라 통신 끊김', repairMin: 20 }, { code: 'E-505 클램프 실린더 이상', repairMin: 35 }], warnBeforeBm: 0.5, yellowPerH: 0.2,
+    planned: [{ reason: 'SETUP', firstH: 6.5, everyH: 12, durMin: 15 }] },
+  { eq: '싱귤레이션 쏘', model: 'SAW-1', slot: 'SAW', team: 'A', ctS: 79.4, microPerH: 0.8, microCodes: [{ code: 'E-610 블레이드 마모 경보', medianS: 120, owner: '공정' }, { code: 'E-622 척 진공 미달', medianS: 60, owner: '설비' }],
+    bmPerH: 0.06, bmCodes: [{ code: 'E-701 스핀들 과부하', repairMin: 40 }, { code: 'E-705 블레이드 파손', repairMin: 30 }], warnBeforeBm: 0.7, yellowPerH: 0.1, outPerH: 0.15, outMin: 8,
+    planned: [{ reason: 'SETUP', firstH: 10, everyH: 24, durMin: 20 }] },
+  { eq: '테스트 핸들러', model: 'HDL-1', slot: 'HDL', team: 'A', ctS: 11.8, microPerH: 3.0, microCodes: [{ code: 'E-813 픽커 흡착 미스', medianS: 45, owner: '설비' }, { code: 'E-820 접촉 재시도', medianS: 30, owner: '공정' }],
+    bmPerH: 0.08, bmCodes: [{ code: 'E-901 테스터 통신 오류', repairMin: 15 }, { code: 'E-905 프레스 Z축 이상', repairMin: 30 }], warnBeforeBm: 0.5, yellowPerH: 0.2, outPerH: 0.2, outMin: 6,
+    planned: [{ reason: 'SETUP', firstH: 8, everyH: 12, durMin: 20 }] },
+];
+export const LOG_LINE = [{ eq: '솔더 인쇄기', bufferBefore: 0 }, { eq: '리플로우', bufferBefore: 3 }, { eq: 'AOI 검사기', bufferBefore: 10 }];
+// 작업자(가상 ID): 팀별 [주간, 야간]. profile = 평균 대비 배율(심어 둔 패턴: OP-03 진단 1.8배, OP-04 이동 3.5배)
+export const LOG_OPERATORS = {
+  A: [{ id: 'OP-01', profile: {} }, { id: 'OP-03', profile: { diag: 1.8 } }],
+  B: [{ id: 'OP-02', profile: {} }, { id: 'OP-04', profile: { travel: 3.5 } }],
+};
+export const PROC_ALARMS = LOG_MACHINES.flatMap((m) => m.microCodes.filter((c) => c.owner === '공정').map((c) => c.code));
+// 타이머(고정 대기·센서 확인) 실제 도달 시간 분포: 설정값 × [lo, hi]
+export const TIMER_ITEMS = [
+  { eq: '솔더 인쇄기', step: 'P02', setpointS: 0.2, lo: 0.2, hi: 0.45 },
+  { eq: '솔더 인쇄기', step: 'P11', setpointS: 1.5, lo: 0.7, hi: 0.95 },
+  { eq: 'AOI 검사기', step: 'A02', setpointS: 0.2, lo: 0.3, hi: 0.5 },
+  { eq: '테스트 핸들러', step: 'H02', setpointS: 0.1, lo: 0.3, hi: 0.6 },
+  { eq: '테스트 핸들러', step: 'H06', setpointS: 0.3, lo: 0.3, hi: 0.5 },
+  { eq: '테스트 핸들러', step: 'H27', setpointS: 1.0, lo: 0.2, hi: 0.31 },
+  { eq: '싱귤레이션 쏘', step: 'S04', setpointS: 0.6, lo: 0.35, hi: 0.55 },
+  { eq: '싱귤레이션 쏘', step: 'S10', setpointS: 0.8, lo: 0.3, hi: 0.5 },
+  { eq: '싱귤레이션 쏘', step: 'S22', setpointS: 8, lo: 0.9, hi: 0.98 },
+];
