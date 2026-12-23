@@ -83,3 +83,12 @@ test('왜 부족한가: 고장 시간 회복은 재작업을 반영, 수요 0이
   const z = whyShort({ rows, demand: 0, hours: 100 });
   for (const t of z.all) assert.equal(t.lineGain, 0);
 });
+
+test('고장 회복은 지금 가동률로 남은 비가동 시간까지만(가동률 100 %면 0)', () => {
+  const rows = [{ name: 'A', ctMin: 1, machines: 1, availability: 1, reworkRate: 0, capacity: 6000 }];
+  const w = whyShort({ rows, demand: 1e9, hours: 100, alarm: { code: 'E', n: 1, min: 600, minPerMonth: 600 } });
+  assert.equal(w.all.find((x) => x.key === 'alarm'), undefined);
+  const rows2 = [{ name: 'A', ctMin: 1, machines: 1, availability: 0.95, reworkRate: 0, capacity: 5700 }];
+  const w2 = whyShort({ rows: rows2, demand: 1e9, hours: 100, alarm: { code: 'E', n: 1, min: 600, minPerMonth: 600 } });
+  assert.ok(Math.abs(w2.all.find((x) => x.key === 'alarm').stepGain - 300) < 1e-9); // 남은 비가동 300 min
+});

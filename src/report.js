@@ -130,7 +130,9 @@ export function whyShort({ rows, demand, hours, inner = null, loss = [], alarm =
   // 3) 재작업
   if (b.reworkRate > 0) out.push({ key: 'rework', title: `재작업 ${(b.reworkRate * 100).toFixed(1)} %`, lossPerMonth: b.capacity * b.reworkRate, detail: '같은 설비를 두 번 쓰는 양', view: 'line' });
   // 4) 가장 큰 고장 알람(로그)
-  if (alarm && alarm.min > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: (((alarm.minPerMonth ?? alarm.min) * 60) / ctS / (1 + b.reworkRate)) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지`, view: 'loss' });
+  // 되찾을 수 있는 정지 시간은 지금 가동률로 남아 있는 비가동 시간[min/월]까지만(로그와 화면 가동률이 다를 수 있음)
+  const alarmMin = alarm ? Math.min(alarm.minPerMonth ?? alarm.min, Math.max(0, 1 - b.availability) * hours * 60) : 0;
+  if (alarm && alarmMin > 0) out.push({ key: 'alarm', title: `고장 ${alarm.code} (${alarm.n}건)`, lossPerMonth: ((alarmMin * 60) / ctS / (1 + b.reworkRate)) * b.machines, detail: `월 ${(alarm.minPerMonth ?? alarm.min).toFixed(0)} min 정지${alarmMin < (alarm.minPerMonth ?? alarm.min) ? ` (지금 가동률로 남은 비가동 ${alarmMin.toFixed(0)} min까지만 셈)` : ''}`, view: 'loss' });
   const limit = Math.min(second ? second.capacity : Infinity, Number.isFinite(demand) && demand >= 0 ? demand : Infinity); // 수요 0도 한도
   for (const o of out) {
     o.stepGain = o.lossPerMonth; // 병목 단계만 보면 늘어나는 양
