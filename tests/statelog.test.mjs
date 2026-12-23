@@ -237,3 +237,21 @@ test('순간 병목: 잦은 전환 16만 구간도 몇 초 안에 끝난다', ()
   assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
   assert.ok(ab.shares.reduce((a, b) => a + b.total, 0) <= 1 + 1e-9);
 });
+
+test('올린 타이머 이름의 안전 표시는 예시 이름보다 우선해 지킨다', () => {
+  const names = { '테스트 핸들러|H27': '접촉 안정화 고정 대기' };
+  const t = timerMargins(parseTimerLog('equipment,step,setpoint_s,actual_s,name\n테스트 핸들러,H27,1,0.2,안전 도어 인터록').rows, { names })[0];
+  assert.equal(t.safety, true); assert.equal(t.reduceS, 0);
+});
+
+test('누적 배출 수가 없는 로그: 대기 원인을 0으로 채워 추정하지 않고 원인 미확인', () => {
+  const rows = [row(0, '솔더 인쇄기', 'RUN'), row(0, '리플로우', 'IDLE'), row(0, 'AOI 검사기', 'RUN'), row(3600, '솔더 인쇄기', 'RUN'), row(3600, '리플로우', 'IDLE'), row(3600, 'AOI 검사기', 'RUN')];
+  const r = analyzeLoss({ csv: csv(rows), line: LOG_LINE, thresholdS: 300 });
+  const rf = r.equipment.find((e) => e.eq === '리플로우');
+  close(rf.h.idle_unknown, 1); assert.equal(rf.h.starved, 0); assert.equal(rf.h.blocked, 0);
+});
+
+test('합성 로그 기간은 정확히 관측 기간(7일 = 168 h)', () => {
+  const r = analyzeLoss({ csv: SAMPLE.csv, line: LOG_LINE });
+  close(r.logHours, 168, 1e-9);
+});

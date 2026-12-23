@@ -1154,12 +1154,14 @@ function runLoss(kind, csv) {
   L.busy = true; L.err = ''; render();
   const opts = { line: LOG_LINE, procAlarms: PROC_ALARMS, thresholdS: L.thresholdS, monthHours: state.hours, timerNames };
   const args = kind === 'lossSample' ? [opts] : [{ ...opts, csv, timerCsv: L.timerCsv }];
+  const req = (L.req = (L.req || 0) + 1); // 나중 요청이 있으면 앞 요청 결과는 버린다
   runJob(kind, args).then((r) => {
+    if (req !== L.req) return;
     L.busy = false;
     if (r.errors?.length && !r.equipment) { L.err = r.errors.join(' / '); render(); return; }
     if (r.csv) { L.csv = r.csv; L.timerCsv = r.timerCsv; delete r.csv; delete r.timerCsv; }
     L.res = r; render();
-  }).catch((e) => { L.busy = false; L.err = e.message; render(); });
+  }).catch((e) => { if (req !== L.req) return; L.busy = false; L.err = e.message; render(); });
 }
 
 function renderLoss() {

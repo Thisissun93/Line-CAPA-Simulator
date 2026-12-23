@@ -108,12 +108,12 @@ export function toIntervals(rows, endT) {
   return byEq;
 }
 
-// 누적 배출 수[개]의 시각 t 값(t 이전 마지막 기록, 없으면 0)
+// 누적 배출 수[개]의 시각 t 값(t 이전 마지막 기록, 기록이 없으면 null = 모름)
 function countAt(iv, t) {
   const c = iv.counts || [];
   let lo = 0; let hi = c.length - 1; let ans = -1;
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (c[mid][0] <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
-  return ans >= 0 ? c[ans][1] : 0;
+  return ans >= 0 ? c[ans][1] : null;
 }
 
 // IDLE 원인 추정. line = 연결 순서 [{ eq, bufferBefore }], 첫 설비 앞은 자재가 끊기지 않고 마지막 뒤는 막히지 않는다고 본다.
@@ -128,10 +128,15 @@ export function inferIdle(byEq, line = []) {
     const needPrev = i > 0; const needNext = i < line.length - 1;
     const prev = needPrev ? byEq.get(line[i - 1].eq) : null;
     const next = needNext ? byEq.get(line[i + 1].eq) : null;
+    // 비교에 쓰는 누적 배출 수가 하나라도 없으면(기록 없음) 0으로 채우지 않고 그 판정을 '모름'으로 둔다
     const mine = countAt(iv, t);
-    if (prev && countAt(prev, t) - mine <= 0) return 'starved';
-    if (next && mine - countAt(next, t) >= line[i + 1].bufferBefore) return 'blocked';
-    if ((needPrev && !prev) || (needNext && !next)) return 'unknown';
+    const pc = prev ? countAt(prev, t) : null;
+    const nc = next ? countAt(next, t) : null;
+    const canPrev = needPrev && mine !== null && pc !== null;
+    const canNext = needNext && mine !== null && nc !== null;
+    if (canPrev && pc - mine <= 0) return 'starved';
+    if (canNext && mine - nc >= line[i + 1].bufferBefore) return 'blocked';
+    if ((needPrev && !canPrev) || (needNext && !canNext)) return 'unknown';
     return 'other';
   };
   for (const [eq, iv] of byEq) {
@@ -327,7 +332,8 @@ export function mttrBreakdown(rows, byEq, { thresholdS = 300, shiftOf = defaultS
     const evs = evByEq.get(eq) || [];
     for (const it of iv) {
       if (!unplanned(it) || it.end - it.start < thresholdS) continue;
-      const mine = evs.filter((e) => e.t >= it.start && e.t <= it.end + 1);
+      // 정지 시작 시각에 찍힌 이벤트는 바로 앞 정지의 RESTART일 수 있어 뺀다(시작 뒤 ~ 끝 + 1 s)
+      const mine = evs.filter((e) => e.t > it.start && e.t <= it.end + 1);
       const at = {};
       let op = '';
       for (const e of mine) { if (at[e.event] === undefined) at[e.event] = e.t; if (e.op) op = op || e.op; }
@@ -413,9 +419,11 @@ export function timerMargins(rows, { safetyFactor = 0.2, names = {} } = {}) {
     const maxS = xs[xs.length - 1];
     const p999 = xs[Math.min(xs.length - 1, Math.floor(0.999 * xs.length))];
     const keepS = maxS * (1 + safetyFactor);
-    const name = names[`${g.eq}|${g.step}`] || g.name || '';
-    // 동작 이름을 모르면(분류 불가) 안전·품질 여부를 알 수 없으므로 줄이자고 권하지 않는다. 동작 칸 글자에 안전어가 있으면 안전으로 본다.
-    const text = `${name} ${g.step}`;
+    const preset = names[`${g.eq}|${g.step}`] || '';
+    const name = preset || g.name || '';
+    // 동작 이름을 모르면(분류 불가) 안전·품질 여부를 알 수 없으므로 줄이자고 권하지 않는다.
+    // 안전·품질 판정은 예시 이름·올린 이름·동작 칸 글자를 모두 보고, 하나라도 걸리면 보수적으로 그 제한을 따른다.
+    const text = `${preset} ${g.name} ${g.step}`;
     const safety = SAFETY_WORDS.some((w) => text.includes(w));
     const quality = QUALITY_WORDS.some((w) => text.includes(w));
     const classified = Boolean(name) || safety || quality;
@@ -472,15 +480,16 @@ export function generateLog({ machines, line = [], operators, days = 7, seed = 7
   const emit = (t, m, state, light, alarm = '', reason = '') => {
     const key = `${state}|${light}|${alarm}|${reason}`;
     if (key === m.last) return;
-    m.last = key;
+    m.last = key; m.cur = { state, light, alarm, reason };
     rows.push({ t, line: `${fmtTime(startMs, t)},${m.eq},${state},${light},${alarm},${reason},${m.cnt},,` });
   };
-  const ev = (t, m, e, op) => rows.push({ t, line: `${fmtTime(startMs, t)},${m.eq},,,,,,${e},${op}` });
+  // 관측 기간(T) 밖의 이벤트는 남기지 않는다(로그 끝 시각이 늘어나 상태가 지어지지 않게)
+  const ev = (t, m, e, op) => { if (t <= T) rows.push({ t, line: `${fmtTime(startMs, t)},${m.eq},,,,,,${e},${op}` }); };
   const opOf = (m, t) => operators[m.team][defaultShift(t) === '주간' ? 0 : 1];
   for (let t = 0; t < T; t++) {
     for (const m of M) {
-      // 정지 시작
-      if (m.stopEnd <= t) {
+      // 정지 시작(앞 정지가 끝난 바로 그 초에는 새 정지를 시작하지 않는다 → 정지가 붙어 한 구간으로 합쳐지지 않게)
+      if (m.stopEnd < t) {
         if (m.pi < m.planned.length && m.planned[m.pi].t <= t) { const p = m.planned[m.pi++]; m.stopEnd = t + p.dur; m.stopReason = p.reason; m.stopAlarm = ''; }
         else if (m.nextBm <= t) {
           const op = opOf(m, t); const prof = op.profile;
@@ -527,6 +536,8 @@ export function generateLog({ machines, line = [], operators, days = 7, seed = 7
       if (m.proc <= 0) m.hold = true;
     }
   }
+  // 관측 끝(T)에 설비마다 마지막 상태 행을 남겨 기간이 정확히 T가 되게 한다
+  for (const m of M) if (m.cur) rows.push({ t: T, line: `${fmtTime(startMs, T)},${m.eq},${m.cur.state},${m.cur.light},${m.cur.alarm},${m.cur.reason},${m.cnt},,` });
   rows.sort((a, b) => a.t - b.t);
   return { csv: `${LOG_HEAD}\n${rows.map((r) => r.line).join('\n')}`, truth, endT: T, startMs };
 }
