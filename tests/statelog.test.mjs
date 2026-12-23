@@ -264,3 +264,19 @@ test('구간 가동률은 실제 상태 시간으로 계산(짧은 정지도 비
   assert.equal(runShare(spans, 0, 180), 1 / 3);
   assert.equal(runShare(spans, 500, 600), null);
 });
+
+test('기간 요약: 기간·근무조로 거르고 설비·알람·시간대를 셈', async () => {
+  const { stopSummary } = await import('../src/statelog.js');
+  const H = 3600;
+  const stops = { A: [[9 * H, 9 * H + 600, 'B', 'E-1 x'], [9 * H + 900, 9 * H + 1200, 'B', 'E-1 x'], [22 * H, 22 * H + 60, 'M', 'm'], [86400 + 10 * H, 86400 + 10 * H + 1200, 'B', 'E-2']], B: [[21 * H, 21 * H + 300, 'B', 'E-9'], [5 * H, 5 * H + 999, 'P', 'PM']] };
+  const all = stopSummary(stops, { fromDay: 0, toDay: 1 });
+  assert.equal(all.n, 4); assert.equal(all.min, 10 + 5 + 20 + 5);
+  assert.equal(all.byEq[0].eq, 'A'); assert.equal(all.byAlarm[0].code, 'E-2'); assert.equal(all.byAlarm[1].code, 'E-1'); assert.equal(all.byAlarm[1].n, 2);
+  assert.equal(all.peakHour, 9);
+  assert.equal(stopSummary(stops, { fromDay: 0, toDay: 0, shift: 'night' }).n, 1);
+  assert.equal(stopSummary(stops, { fromDay: 1, toDay: 1 }).n, 1);
+  assert.equal(stopSummary(stops, { fromDay: 0, toDay: 1, kinds: ['M'] }).n, 1);
+  // 로그 시작 시각 반영: 8시 시작 로그의 0 s = 8시
+  assert.equal(stopSummary({ A: [[3600, 3700, 'B', 'E']] }, { offsetS: 8 * H }).peakHour, 9);
+  assert.throws(() => stopSummary(stops, { fromDay: 2, toDay: 1 }));
+});
