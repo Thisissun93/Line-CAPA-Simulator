@@ -55,3 +55,11 @@ test('신호와 같은 행에 있는 이벤트도 따로 옮김', () => {
   assert.equal(ev.length, 2);
   assert.match(ev[0], /,CALL,OP-1$/);
 });
+
+test('신호 칸이 모두 빈 행은 이벤트가 없으면 모두 꺼짐(대기)으로', () => {
+  const raw = ['time,equipment,r,y,g,event', '2026-12-01 08:00:00,A,0,0,1,', '2026-12-01 08:10:00,A,,,,', '2026-12-01 08:15:00,A,,,,CALL', '2026-12-01 08:20:00,A,0,0,1,'].join('\n');
+  const lines = convertLightLog(raw).csv.split('\n');
+  assert.ok(lines.some((l) => l.startsWith('2026-12-01T08:10:00,A,IDLE,O')));
+  assert.ok(lines.some((l) => /08:15:00,A,,,,,,CALL/.test(l)));
+  assert.ok(!lines.some((l) => l.startsWith('2026-12-01T08:15:00,A,IDLE')));
+});

@@ -1739,6 +1739,8 @@ function undoDtApplied() {
   for (const [name, v] of Object.entries(state.dtApplied)) for (const c of CELLS) for (const st of state.cellSteps[c.id]) {
     if (st.name !== name) continue;
     if (Math.abs(st.availability - v.result) < 1e-9) st.availability = v.base; // 그 뒤 손으로 고친 값은 그대로
+    // ④ 측정 반영이 ⑤ 결과 위에 덮였으면, ④의 '원래 값'을 ⑤ 이전 값으로 바꿔 둔다(둘 다 되돌려도 ⑤ 개선이 살아나지 않게)
+    for (const [slot, la] of Object.entries(state.logAvail)) if (SLOTS[slot]?.stepName === name && Math.abs(la.base - v.result) < 1e-9) la.base = v.base;
     if (v.basePlan && v.resultPlan && st.plannedH === v.resultPlan.h && st.plannedPerMonth === v.resultPlan.n) { st.plannedH = v.basePlan.h; st.plannedPerMonth = v.basePlan.n; }
   }
   state.dtApplied = {};

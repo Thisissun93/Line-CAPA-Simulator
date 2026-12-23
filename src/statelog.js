@@ -680,9 +680,11 @@ export function stopSummary(stops, { fromDay = 0, toDay = 0, shift = 'all', offs
 // 효과 확인용 지표: 한 설비(eq, 빈칸 = 전체)·한 알람(code, 빈칸 = 고장 전체)의 하루당 값. res = analyzeLoss 결과
 export function effectMetrics(res, { eq = '', code = '' } = {}) {
   if (!res?.stops || !(res.logHours > 0)) throw new Error('분석된 로그가 없습니다.');
-  const days = res.logHours / 24;
   const eqs = eq ? [eq] : Object.keys(res.stops);
   if (eq && !res.stops[eq]) throw new Error(`로그에 '${eq}' 설비가 없습니다.`);
+  // 하루당 환산 기간 = 그 설비가 실제로 기록된 시간(늦게 기록을 시작한 설비의 빈 기간을 '고장 없음'으로 세지 않게) · 전체면 로그 기간
+  const covered = eq ? (res.spans?.[eq] || []).reduce((a, [s, t]) => a + Math.max(0, t - s), 0) / 86400 : 0;
+  const days = eq && covered > 0 ? covered : res.logHours / 24;
   const c = { bmN: 0, bmMin: 0, microN: 0, codeN: 0, codeMin: 0 };
   const byCode = {};
   let run = 0; let stop = 0;

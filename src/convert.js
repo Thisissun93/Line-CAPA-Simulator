@@ -50,9 +50,10 @@ export function convertLightLog(text, { debounceS = 1, yellowOnly = 'IDLE', blin
     if (!raw) { bad.equipment++; continue; }
     const ev = get('event').toUpperCase();
     const r = bit(get('r')); const y = bit(get('y')); const g = bit(get('g'));
-    const hasLight = !(get('r') === '' && get('y') === '' && get('g') === '');
+    // 신호 칸이 모두 비어 있으면: 이벤트만 있는 행이면 이벤트 행, 아니면 '모두 꺼짐' 상태 행(빈칸 = 꺼짐)
+    const allEmpty = get('r') === '' && get('y') === '' && get('g') === '';
+    const hasLight = !(allEmpty && ev);
     if (hasLight && (r === null || y === null || g === null)) { bad.bits++; if (badEx.length < 5) badEx.push(`${i + 1}행: 신호 값(0/1/B)`); continue; }
-    if (!hasLight && !ev) { bad.bits++; continue; }
     rows.push({ i, ms, raw, eq: map[raw] || raw, r, y, g, hasLight, cnt: get('count_out'), alarm: get('alarm_code'), reason: get('reason').toUpperCase(), ev, op: get('operator') });
   }
   if (!rows.length) return { errors: ['변환할 행이 없습니다.', ...badEx], csv: '', checks: null };
