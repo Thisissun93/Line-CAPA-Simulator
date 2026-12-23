@@ -787,7 +787,7 @@ function nextStep(view) {
   if (view === 'layout') { say = L3 ? `${esc(curCell().name.split('·')[0].trim())} 병목은 <strong>${esc(L3.bottleneck)}</strong>입니다. 얼마나 부족한지, 변동·고장을 넣어도 그런지 봅니다.` : '라인 CAPA를 봅니다.'; btns = btn('line', '② 라인 CAPA에서 확인'); }
   if (view === 'line') {
     if (seqOk) { say = `병목 <strong>${esc(L3.bottleneck)}</strong> 설비 안에서 어느 동작이 시간을 잡아먹는지 봅니다.`; btns = btn('seq', `③ ${esc(L3.bottleneck)} 설비 동작 보기`, `data-equip="${esc(bnModel)}"`); }
-    else if (L3 && bnSlot) { say = `병목 <strong>${esc(L3.bottleneck)}</strong>(연속 설비)는 동작 Sequence가 없고(동작 Sequence 없음) 속도·가열 길이로 CT가 정해집니다. 교체 후보로 비교합니다.`; btns = btn('layout', `① ${esc(L3.bottleneck)} 교체 후보 보기`, `data-swapslot="${esc(bnSlot)}"`); }
+    else if (L3 && bnSlot) { say = `병목 <strong>${esc(L3.bottleneck)}</strong>(연속 설비)는 동작 Sequence가 없고 속도·가열 길이로 CT가 정해집니다. 교체 후보로 비교합니다.`; btns = btn('layout', `① ${esc(L3.bottleneck)} 교체 후보 보기`, `data-swapslot="${esc(bnSlot)}"`); }
     else { say = '설비 안 동작을 봅니다.'; btns = btn('seq', '③ 설비 동작 보기'); }
   }
   if (view === 'seq') { say = '설계상 CT 말고, 실제로 얼마나 자주·오래 멈추는지 상태 로그로 봅니다.'; btns = btn('loss', '④ 손실 발굴로'); }
