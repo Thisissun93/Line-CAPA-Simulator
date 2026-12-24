@@ -124,6 +124,7 @@ const state = {
   simRes: null, // { key, res }
   sweepRes: null, // { key, rows }
   invOpts: null, // 개선안 목록
+  invOptsEdited: false, // 손으로 고쳤거나 시나리오로 불러온 개선안(시뮬레이션을 다시 돌려도 추천안으로 덮지 않음)
   invRes: null, // { key, res }
   sensRes: null, // { key, res } 물리 가정 민감도(가동률·CT, 상위 3안)
   scenMsg: null, // { ok, lines, undo } 시나리오 저장·불러오기 결과
@@ -526,7 +527,7 @@ function renderCapa() {
     render();
   }));
   bindSim();
-  $main.querySelector('#cellSel').addEventListener('change', (e) => { state.cellSel = e.target.value; state.invOpts = null; state.wfStep = ''; render(); });
+  $main.querySelector('#cellSel').addEventListener('change', (e) => { state.cellSel = e.target.value; state.invOpts = null; state.invOptsEdited = false; state.wfStep = ''; render(); });
   $main.querySelector('#hours').addEventListener('change', (e) => { state.hours = Number(e.target.value); render(); });
   $main.querySelector('#demand').addEventListener('change', (e) => { state.demand = Number(e.target.value); render(); });
   $main.querySelector('#reset').addEventListener('click', () => { for (const x of state.steps) delete state.dtApplied[x.name]; state.steps = defaultCellSteps(state.cellSel, state.selection); state.hours = HOURS; state.demand = curCell().demand; render(); });
@@ -538,7 +539,14 @@ function renderCapa() {
 let worker = null;
 let jobId = 0;
 const pending = new Map();
+// 시나리오 불러오기·전체 처음으로 뒤에는 그 전에 시작한 계산 결과를 버린다(끝나도 콜백이 새 입력값을 건드리지 않게).
+let jobGen = 0;
 function runJob(kind, args) {
+  const g = jobGen;
+  const never = () => new Promise(() => {}); // 버린 결과: then·catch 어느 쪽도 부르지 않음
+  return runJobRaw(kind, args).then((r) => (g === jobGen ? r : never()), (e) => (g === jobGen ? Promise.reject(e) : never()));
+}
+function runJobRaw(kind, args) {
   if (!worker && typeof Worker !== 'undefined') {
     try {
       worker = new Worker(new URL('./simworker.js', import.meta.url), { type: 'module' });
@@ -693,7 +701,7 @@ function simSection(staticRes) {
 }
 
 function investSection(sr, names) {
-  if (!state.invOpts) state.invOpts = defaultOptions(state.steps, sr);
+  if (!state.invOpts) { state.invOpts = defaultOptions(state.steps, sr); state.invOptsEdited = false; } // 추천안(시뮬레이션마다 다시 만듦)
   const opts = state.invOpts;
   const errs = opts.flatMap((o) => validateOption(o, names));
   if (!(state.cellMargin[state.cellSel] > 0)) errs.push('개당 공헌이익[원/개]은 0보다 커야 합니다.');
@@ -786,21 +794,21 @@ function bindSim() {
     state.simBusy = 'line';
     state.simErr = '';
     render();
-    runJob('line', simArgs()).then((res) => { state.simRes = { key, res }; state.invOpts = null; state.simBusy = ''; runScenarios(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
+    runJob('line', simArgs()).then((res) => { state.simRes = { key, res }; if (!state.invOptsEdited) state.invOpts = null; /* 손으로 고친(또는 시나리오로 불러온) 개선안은 지키고, 추천안만 새 결과로 */ state.simBusy = ''; runScenarios(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   });
   $main.querySelector('#wfStep')?.addEventListener('change', (e) => { state.wfStep = e.target.value.replace(/ \(동적 병목\)$/, ''); render(); });
   $main.querySelector('#runSweep')?.addEventListener('click', () => { const key = simKey(); go('sweep', [state.steps, [1, 2, 5, 10, 20, 50], { hours: state.hours, warmupHours: state.sim.warmupHours, reps: 3 }], (rows) => { state.sweepRes = { key, rows }; }); });
   $main.querySelector('#margin')?.addEventListener('change', (e) => { state.cellMargin[state.cellSel] = Number(e.target.value); render(); });
   $main.querySelectorAll('[data-ok]').forEach((el) => el.addEventListener('change', () => {
-    const o = state.invOpts[Number(el.dataset.ok)];
+    const o = state.invOpts[Number(el.dataset.ok)]; state.invOptsEdited = true;
     const f = el.dataset.of;
     o[f] = f === 'type' || f === 'step' ? el.value : Number(el.value);
     if (f === 'type') { o.amount = { machine: 1, buffer: 20, ct: 10, mttr: 50, rework: 40 }[o.type]; if (o.type === 'machine') o.costM = machineCost(state.steps, o.step); }
     render();
   }));
-  $main.querySelectorAll('[data-odel]').forEach((el) => el.addEventListener('click', () => { state.invOpts.splice(Number(el.dataset.odel), 1); render(); }));
-  $main.querySelector('#invAdd')?.addEventListener('click', () => { const st = state.simRes?.res.bottleneck || state.steps[0].name; state.invOpts.push({ type: 'machine', step: st, amount: 1, costM: machineCost(state.steps, st) }); render(); });
-  $main.querySelector('#invReset')?.addEventListener('click', () => { state.invOpts = null; render(); });
+  $main.querySelectorAll('[data-odel]').forEach((el) => el.addEventListener('click', () => { state.invOpts.splice(Number(el.dataset.odel), 1); state.invOptsEdited = true; render(); }));
+  $main.querySelector('#invAdd')?.addEventListener('click', () => { state.invOptsEdited = true; const st = state.simRes?.res.bottleneck || state.steps[0].name; state.invOpts.push({ type: 'machine', step: st, amount: 1, costM: machineCost(state.steps, st) }); render(); });
+  $main.querySelector('#invReset')?.addEventListener('click', () => { state.invOpts = null; state.invOptsEdited = false; render(); });
   $main.querySelector('#sensPct')?.addEventListener('change', (e) => { state.sim.sensPct = Number(e.target.value); render(); });
   $main.querySelector('#runSens')?.addEventListener('click', () => {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
@@ -1497,7 +1505,7 @@ function renderSeq() {
     if (p.errors.length) { state.seqMsg = { ok: false, lines: [`${file.name}: 등록하지 않았습니다.`, ...p.errors.slice(0, 8), ...(p.errors.length > 8 ? [`외 ${p.errors.length - 8}건`] : [])] }; render(); return; }
     const name = ($main.querySelector('#eqName').value.trim() || file.name.replace(/\.csv$/i, '')).slice(0, 60);
     const id = `U${state.equips.length + 1}`;
-    state.equips.push({ id, name, steps: p.steps, drawing: null });
+    state.equips.push({ id, name, steps: p.steps, drawing: null, csv: text }); // csv: 시나리오 저장용 원문
     state.equipSel = id;
     state.seqMsg = { ok: true, lines: [`'${name}' 등록 · 동작 ${p.steps.length}개 · 아래 설계 단계 권고를 확인하세요.`] };
     render();
@@ -1553,6 +1561,7 @@ function runLoss(kind, csv) {
     if (r.errors?.length && !r.equipment) { L.err = r.errors.join(' / '); render(); return; }
     if (r.csv) { L.csv = r.csv; L.timerCsv = r.timerCsv; delete r.csv; delete r.timerCsv; }
     L.res = r;
+    if (kind === 'lossSample' && L.pendingTimer) { L.timerCsv = L.pendingTimer; L.pendingTimer = ''; runLoss('lossAnalyze', L.csv); return; } // 시나리오: 예시 로그 + 직접 넣은 타이머
     if (state.logAvailAuto) applyLogAvail(); // 연결: 로그 결과가 바뀌면 ② 가동률도 다시
     render();
   }).catch((e) => { if (req !== L.req) return; L.busy = false; L.err = e.message; render(); });
@@ -1721,9 +1730,9 @@ function renderLoss() {
   bindConvert();
   $main.querySelector('#laApply')?.addEventListener('click', () => { applyLogAvail(); state.flash = '측정 가동률을 ② 라인 CAPA에 반영했습니다'; render(); });
   $main.querySelector('#laUndo')?.addEventListener('click', () => { undoLogAvail(); state.flash = '② 가동률을 반영 전 값으로 되돌렸습니다'; render(); });
-  $main.querySelector('#lossSample')?.addEventListener('click', () => { L.name = '예시 로그 7일(합성)'; state.conv.applied = false; runLoss('lossSample'); });
+  $main.querySelector('#lossSample')?.addEventListener('click', () => { L.name = '예시 로그 7일(합성)'; L.timerCustom = false; L.pendingTimer = ''; state.conv.applied = false; runLoss('lossSample'); });
   $main.querySelector('#lossCsv')?.addEventListener('change', (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 20 * 1024 * 1024) { L.err = '상태 로그는 20 MB까지 읽습니다.'; render(); return; } readText(f, (txt) => { L.name = f.name; L.csv = txt; state.conv.applied = false; runLoss('lossAnalyze', txt); }, 20); });
-  $main.querySelector('#timerCsv')?.addEventListener('change', (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 5 * 1024 * 1024) { L.err = '타이머 로그는 5 MB까지 읽습니다.'; render(); return; } readText(f, (txt) => { L.timerCsv = txt; if (L.csv) runLoss('lossAnalyze', L.csv); }, 5); });
+  $main.querySelector('#timerCsv')?.addEventListener('change', (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 5 * 1024 * 1024) { L.err = '타이머 로그는 5 MB까지 읽습니다.'; render(); return; } readText(f, (txt) => { L.timerCsv = txt; L.timerCustom = true; if (L.csv) runLoss('lossAnalyze', L.csv); }, 5); });
   $main.querySelector('#lossDl')?.addEventListener('click', () => download('state_log_sample.csv', L.csv, 'text/csv'));
   $main.querySelector('#lossTh')?.addEventListener('change', (e) => { const v = e.target.value === '' ? null : Number(e.target.value); L.thresholdS = v && v > 0 ? v : null; if (L.csv) runLoss('lossAnalyze', L.csv); });
   $main.querySelectorAll('[data-day]').forEach((b) => b.addEventListener('click', () => { L.day = Number(b.dataset.day); render(); }));
@@ -1887,7 +1896,7 @@ function resetView(view) {
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false; syncEquip(Object.keys(SLOTS));
   }
   if (view === 'line') {
-    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null;
+    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null; state.invOpts = null; state.invOptsEdited = false;
     for (const c of CELLS) state.cellSteps[c.id] = defaultCellSteps(c.id, state.selection);
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false;
   }
@@ -1898,7 +1907,7 @@ function resetView(view) {
 // ---------- 시나리오 파일(입력값만 · 결과는 같은 입력이면 다시 계산됨) ----------
 const localTime = (iso) => { const t = new Date(iso); return Number.isFinite(t.getTime()) ? t.toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''; };
 function scenarioCtx() {
-  return { cells: CELLS, slots: SLOTS, models: MODELS, defaultSteps: Object.fromEntries(CELLS.map((c) => [c.id, defaultCellSteps(c.id)])), equipIds: state.equips.map((e) => e.id), ownerKeys: Object.keys(LOSS_BUCKETS), owners: OWNERS, sampleLossName: LOSS_DEFAULT().name };
+  return { cells: CELLS, slots: SLOTS, models: MODELS, defaultSteps: Object.fromEntries(CELLS.map((c) => [c.id, defaultCellSteps(c.id)])), equipIds: equipList().map((e) => e.id) /* 기본 설비만(직접 등록한 설비는 customEquips로 따로 검사) */, ownerKeys: Object.keys(LOSS_BUCKETS), owners: OWNERS, sampleLossName: LOSS_DEFAULT().name };
 }
 function scenarioData() {
   const L = state.loss; const sample = L.name === LOSS_DEFAULT().name;
@@ -1908,7 +1917,8 @@ function scenarioData() {
     budgetM: state.budgetM, sim: state.sim, invOpts: state.invOpts, pfOnlyFit: state.pfOnlyFit,
     dt: { csv: d.csv, name: d.name, autoRemainPct: d.autoRemainPct, lossWonPerHour: d.lossWonPerHour, kitInvestM: d.kitInvestM, lineStep: d.lineStep },
     dtApplied: state.dtApplied, logAvail: state.logAvail, logAvailAuto: state.logAvailAuto,
-    loss: { name: L.name, thresholdS: L.thresholdS, ownerOf: L.ownerOf, csv: sample ? '' : L.csv, timerCsv: sample ? '' : L.timerCsv }, // 예시 로그는 같은 seed로 다시 만든다
+    loss: { name: L.name, thresholdS: L.thresholdS, ownerOf: L.ownerOf, csv: sample ? '' : L.csv, timerCsv: sample && !L.timerCustom ? '' : L.timerCsv, timerCustom: !!L.timerCustom }, // 예시 로그는 같은 seed로 다시 만든다(직접 넣은 타이머는 남김)
+    customEquips: state.equips.filter((e) => e.csv).map((e) => ({ id: e.id, name: e.name, csv: e.csv })),
     seqEdits: state.seqEdits, equipSel: state.equipSel, seqPipeline: state.seqPipeline,
   }));
 }
@@ -1916,10 +1926,13 @@ function applyScenario(data) {
   resetAll();
   state.hours = data.hours; state.cellSel = data.cellSel; state.selection = { ...data.selection };
   state.cellSteps = JSON.parse(JSON.stringify(data.cellSteps)); state.cellDemand = { ...data.cellDemand }; state.cellMargin = { ...data.cellMargin };
-  state.budgetM = data.budgetM; state.sim = { ...data.sim }; state.invOpts = data.invOpts ? data.invOpts.map((o) => ({ ...o })) : null; state.pfOnlyFit = data.pfOnlyFit;
+  state.budgetM = data.budgetM; state.sim = { ...data.sim }; state.invOpts = data.invOpts ? data.invOpts.map((o) => ({ ...o })) : null; state.invOptsEdited = !!data.invOpts; state.pfOnlyFit = data.pfOnlyFit;
   state.dt = { ...DT_DEFAULT(), ...data.dt }; state.dtApplied = JSON.parse(JSON.stringify(data.dtApplied));
   state.logAvail = JSON.parse(JSON.stringify(data.logAvail)); state.logAvailAuto = data.logAvailAuto;
-  state.loss = { ...LOSS_DEFAULT(), name: data.loss.name, thresholdS: data.loss.thresholdS, ownerOf: { ...LOSS_DEFAULT().ownerOf, ...data.loss.ownerOf }, csv: data.loss.csv, timerCsv: data.loss.timerCsv };
+  const sampleLog = data.loss.name === LOSS_DEFAULT().name;
+  state.loss = { ...LOSS_DEFAULT(), name: data.loss.name, thresholdS: data.loss.thresholdS, ownerOf: { ...LOSS_DEFAULT().ownerOf, ...data.loss.ownerOf }, csv: data.loss.csv, timerCsv: data.loss.timerCsv, timerCustom: !!data.loss.timerCustom,
+    pendingTimer: sampleLog && data.loss.timerCustom ? data.loss.timerCsv : '' }; // 예시 로그를 다시 만든 뒤 직접 넣은 타이머로 다시 분석
+  for (const e of data.customEquips || []) state.equips.push({ id: e.id, name: e.name, steps: parseSequenceCsv(e.csv).steps, drawing: null, csv: e.csv });
   state.seqEdits = Object.create(null);
   for (const [eq, steps] of Object.entries(data.seqEdits)) { const o = Object.create(null); for (const [k, v] of Object.entries(steps)) o[k] = { ...v }; state.seqEdits[eq] = o; }
   selectEquip(data.equipSel); state.seqPipeline = data.seqPipeline;
@@ -1979,6 +1992,7 @@ function scenCompareHtml() {
 }
 
 function resetAll() {
+  jobGen++; state.simBusy = ''; state.simErr = ''; // 진행 중이던 계산 결과는 버림
   for (const v of ['loss', 'down', 'seq', 'line', 'layout']) resetView(v);
   state.repCell = ''; state.flash = '모든 화면을 처음값으로 되돌렸습니다(회의 안건은 기록이라 남김 · ⑥에서 따로 지울 수 있음)';
 }

@@ -13,8 +13,8 @@ const base = () => ({
   hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
   selection: { ...DEFAULT_SELECTION }, budgetM: 800, sim: { warmupHours: 72, reps: 5, marginWon: 2000, sensPct: 20 }, invOpts: null, pfOnlyFit: false,
   dt: { csv: SAMPLE_DT, name: '작업 지침', autoRemainPct: 20, lossWonPerHour: 1500000, kitInvestM: 80, lineStep: '① 솔더 인쇄' }, dtApplied: {}, logAvail: {}, logAvailAuto: false,
-  loss: { name: SAMPLE, thresholdS: null, ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])), csv: '', timerCsv: '' },
-  seqEdits: {}, equipSel: 'AOI-A', seqPipeline: false,
+  loss: { name: SAMPLE, thresholdS: null, ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])), csv: '', timerCsv: '', timerCustom: false },
+  seqEdits: {}, equipSel: 'AOI-A', seqPipeline: false, customEquips: [],
 });
 const file = (d, extra = {}) => JSON.stringify({ app: 'line-capa-simulator', kind: 'scenario', version: 1, name: 'A안', savedAt: '2026-12-25T01:00:00Z', data: d, ...extra });
 
@@ -80,4 +80,28 @@ test('compareScenarios: 셀별 값은 lineCapacity와 같고, 설비를 바꾸�
   }
   assert.ok(rows.find((r) => r.id === 'L3').capB > rows.find((r) => r.id === 'L3').capA);
   for (const id of ['L1', 'L2']) { const r = rows.find((x) => x.id === id); assert.equal(r.capA, r.capB); }
+});
+
+test('직접 등록한 설비는 CSV 원문으로 왕복하고, 같은 파서로 다시 검사한다', async () => {
+  const { SEQ_AOI_A } = await import('../src/presets.js');
+  const d = base();
+  d.customEquips = [{ id: 'U13', name: '내 설비', csv: SEQ_AOI_A }];
+  d.seqEdits = { U13: { S1: { afterS: 1 } } }; d.equipSel = 'U13';
+  const p = parseScenario(file(d), ctx);
+  assert.deepEqual(p.data.customEquips, d.customEquips);
+  assert.equal(p.data.equipSel, 'U13');
+  assert.deepEqual(Object.keys(p.data.seqEdits), ['U13']);
+  const bad = base(); bad.customEquips = [{ id: 'U1', name: 'x', csv: 'not,a,sequence' }];
+  assert.throws(() => parseScenario(file(bad), ctx), /직접 등록한 설비/);
+  const dup = base(); dup.customEquips = [{ id: 'AOI-A', name: 'x', csv: SEQ_AOI_A }];
+  assert.throws(() => parseScenario(file(dup), ctx), /형식이 맞지 않습니다/);
+});
+
+test('직접 넣은 타이머 로그는 예시 상태 로그와 함께여도 남는다', () => {
+  const d = base(); d.loss.timerCustom = true; d.loss.timerCsv = 'time,eq,timer,value\n0,A,T1,1';
+  const p = parseScenario(file(d), ctx);
+  assert.equal(p.data.loss.timerCustom, true);
+  assert.equal(p.data.loss.timerCsv, d.loss.timerCsv);
+  const e = base(); e.loss.timerCustom = true; e.loss.timerCsv = '';
+  assert.throws(() => parseScenario(file(e), ctx), /타이머/);
 });

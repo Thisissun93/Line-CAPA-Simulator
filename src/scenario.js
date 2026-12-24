@@ -4,6 +4,7 @@
 import { validateSimStep } from './linesim.js';
 import { validateOption } from './invest.js';
 import { lineCapacity } from './capa.js';
+import { parseSequenceCsv } from './sequence.js';
 
 export const SCENARIO_APP = 'line-capa-simulator';
 export const SCENARIO_VERSION = 1;
@@ -24,7 +25,7 @@ export function makeScenario(data, { name = '', savedAt = new Date().toISOString
 export function cleanScenarioData(d, ctx) {
   const errors = []; const warnings = [];
   if (!isObj(d)) return { errors: ['data 칸이 없습니다.'], warnings, data: null };
-  const known = new Set(['hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
+  const known = new Set(['customEquips', 'hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
   for (const [k] of entries(d)) if (!known.has(k)) warnings.push(`모르는 칸 '${k}'는 건너뜀`);
   const out = {};
   out.hours = num(d.hours, 1, 744) ? d.hours : (errors.push('월 가동 시간[h/월]은 1~744여야 합니다.'), null);
@@ -91,13 +92,26 @@ export function cleanScenarioData(d, ctx) {
   else {
     const ownerOf = {};
     for (const [k, v] of entries(L.ownerOf)) { if (ctx.ownerKeys.includes(k) && ctx.owners.includes(v)) ownerOf[k] = v; else warnings.push(`손실 담당 '${String(k).slice(0, 20)}'는 건너뜀`); }
-    out.loss = { name: L.name, thresholdS: L.thresholdS, ownerOf, csv: L.csv || '', timerCsv: L.timerCsv || '' };
+    out.loss = { name: L.name, thresholdS: L.thresholdS, ownerOf, csv: L.csv || '', timerCsv: L.timerCsv || '', timerCustom: L.timerCustom === true };
+    if (out.loss.timerCustom && !out.loss.timerCsv) errors.push('④ 직접 넣은 타이머 로그인데 본문이 없습니다.');
     if (L.name !== ctx.sampleLossName && !out.loss.csv) errors.push('④ 직접 넣은 로그인데 로그 본문(csv)이 없습니다.');
   }
+  // ③ 직접 등록한 설비(Sequence CSV 원문으로 저장하고 같은 파서로 다시 검사)
+  out.customEquips = [];
+  if (d.customEquips !== undefined) {
+    if (!Array.isArray(d.customEquips) || d.customEquips.length > 20) errors.push('직접 등록한 설비는 20개 이하 배열이어야 합니다.');
+    else for (const e of d.customEquips) {
+      if (!isObj(e) || typeof e.id !== 'string' || !/^U\d{1,3}$/.test(e.id) || ctx.equipIds.includes(e.id) || out.customEquips.some((x) => x.id === e.id) || !str(e.name, 60) || !str(e.csv, 1024 * 1024)) { errors.push(`직접 등록한 설비 '${String(e?.name ?? '').slice(0, 30)}'의 형식이 맞지 않습니다.`); continue; }
+      const p = parseSequenceCsv(e.csv);
+      if (p.errors.length) { errors.push(`직접 등록한 설비 '${e.name}': ${p.errors[0]}`); continue; }
+      out.customEquips.push({ id: e.id, name: e.name, csv: e.csv });
+    }
+  }
+  const eqIds = [...ctx.equipIds, ...out.customEquips.map((e) => e.id)];
   // ③ 설비 동작 개선 후 시간·메모
   out.seqEdits = {};
   if (isObj(d.seqEdits)) for (const [eq, steps] of entries(d.seqEdits)) {
-    if (!ctx.equipIds.includes(eq) || !isObj(steps)) { warnings.push(`설비 동작 수정 '${String(eq).slice(0, 30)}'는 건너뜀`); continue; }
+    if (!eqIds.includes(eq) || !isObj(steps)) { warnings.push(`설비 동작 수정 '${String(eq).slice(0, 30)}'는 건너뜀`); continue; }
     const o = {};
     for (const [st, e] of entries(steps)) {
       if (!str(st, 40) || !isObj(e)) continue;
@@ -108,7 +122,7 @@ export function cleanScenarioData(d, ctx) {
     }
     out.seqEdits[eq] = o;
   }
-  out.equipSel = ctx.equipIds.includes(d.equipSel) ? d.equipSel : (warnings.push('보던 설비를 찾지 못해 처음 설비로 엽니다'), ctx.equipIds[0]);
+  out.equipSel = eqIds.includes(d.equipSel) ? d.equipSel : (warnings.push('보던 설비를 찾지 못해 처음 설비로 엽니다'), ctx.equipIds[0]);
   return { errors, warnings, data: errors.length ? null : out };
 }
 
