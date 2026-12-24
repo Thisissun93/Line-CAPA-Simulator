@@ -300,3 +300,42 @@ export function mixSweep(pts, { current = null, demand = null, model = '', width
   const lg = names.map((n, i) => `<span><i style="background:${COL[i % COL.length]}"></i>병목 = ${esc(n)}</span>`).join('');
   return `<svg viewBox="0 0 ${width} ${height}" style="width:100%;height:auto" role="img" aria-label="${esc(`${model} 비율에 따른 라인 CAPA와 병목 변화`)}">${parts.join('')}</svg><div class="lgd">${lg}</div>`;
 }
+
+// 월별 수요 계획: 막대 = 달별 수요(부족한 달 빨강), 파랑 선·점 = 그 달 라인 CAPA. 아래 띠 = 오늘 · 발주 마감 · 입고 · 설치·검증 · 부족 시작.
+// T = { today, deadline, shortDay, leadWeeks, installWeeks, endDay } (날짜 YYYY-MM-DD · 없으면 띠 생략)
+export function planChart(rows, T = {}, { width = 980 } = {}) {
+  if (!rows.length) return '';
+  const L = 76, R = 20, top = 22, chartH = 200, stripY = top + chartH + 46;
+  const H = T.deadline ? stripY + 82 : top + chartH + 40;
+  const maxV = Math.max(...rows.flatMap((r) => [r.demand, r.capacity])) * 1.08 || 1;
+  const bw = (width - L - R) / rows.length;
+  const Y = (v) => top + (1 - v / maxV) * chartH;
+  const p = [];
+  for (let k = 0; k <= 4; k++) { const v = (maxV * k) / 4; p.push(`<line x1="${L}" x2="${width - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e2e8f0"/><text x="${L - 6}" y="${Y(v)}" text-anchor="end" dominant-baseline="middle" font-size="11" fill="#475569">${esc(Math.round(v).toLocaleString('ko-KR'))}</text>`); }
+  p.push(`<text x="8" y="12" font-size="11.5" fill="#0f172a">[개/월]</text>`);
+  rows.forEach((r, i) => {
+    const x = L + i * bw;
+    p.push(`<rect x="${x + bw * 0.18}" y="${Y(r.demand)}" width="${bw * 0.64}" height="${top + chartH - Y(r.demand)}" fill="${r.short ? '#fca5a5' : '#cbd5e1'}" rx="2"><title>${esc(r.ym)} 수요 ${esc(n1(r.demand))} 개/월 · CAPA ${esc(n1(r.capacity))} 개/월${r.short ? ` · 부족 ${esc(n1(r.gap))}` : ''} · 병목 ${esc(r.bottleneck)}</title></rect>`);
+    p.push(`<text x="${x + bw / 2}" y="${top + chartH + 14}" text-anchor="middle" font-size="11.5" font-weight="${r.short ? 700 : 400}" fill="${r.short ? '#b91c1c' : '#334155'}">${esc(r.ym)}</text>`);
+    if (i === 0 || r.bottleneck !== rows[i - 1].bottleneck) p.push(`<text x="${x + bw / 2}" y="${top + chartH + 28}" text-anchor="middle" font-size="10.5" fill="#475569">병목 ${esc(r.bottleneck)}</text>`);
+  });
+  const cx = (i) => L + i * bw + bw / 2;
+  p.push(`<polyline fill="none" stroke="#1d4ed8" stroke-width="2.5" points="${rows.map((r, i) => `${cx(i)},${Y(r.capacity)}`).join(' ')}"/>`);
+  rows.forEach((r, i) => p.push(`<circle cx="${cx(i)}" cy="${Y(r.capacity)}" r="4" fill="#1d4ed8"/>`));
+  if (T.deadline) {
+    const day = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+    const a = Math.min(day(T.today), day(T.deadline)); const b = day(T.endDay);
+    const X = (s) => L + ((day(s) - a) / (b - a || 1)) * (width - L - R);
+    const add = (s, w) => new Date(day(s) + w * 7 * 86400000).toISOString().slice(0, 10);
+    const inDay = add(T.deadline, T.leadWeeks);
+    p.push(`<text x="8" y="${stripY + 14}" font-size="11.5" font-weight="700" fill="#0f172a">발주 일정</text>`);
+    p.push(`<rect x="${X(T.deadline)}" y="${stripY + 4}" width="${Math.max(2, X(inDay) - X(T.deadline))}" height="18" fill="#93c5fd"><title>발주 → 입고 ${T.leadWeeks}주</title></rect><text x="${(X(T.deadline) + X(inDay)) / 2}" y="${stripY + 17}" text-anchor="middle" font-size="10.5" fill="#1e3a8a">발주→입고 ${T.leadWeeks}주</text>`);
+    p.push(`<rect x="${X(inDay)}" y="${stripY + 4}" width="${Math.max(2, X(T.shortDay) - X(inDay))}" height="18" fill="#c4b5fd"><title>설치·검증 ${T.installWeeks}주</title></rect><text x="${(X(inDay) + X(T.shortDay)) / 2}" y="${stripY + 17}" text-anchor="middle" font-size="10.5" fill="#3b0764">설치·검증 ${T.installWeeks}주</text>`);
+    // 표식 글자는 줄을 나눠 겹치지 않게(가장자리에서는 안쪽으로 붙임)
+    const mark = (s, label, col, row) => { const x = X(s); const anchor = x < L + 60 ? 'start' : x > width - R - 60 ? 'end' : 'middle'; p.push(`<line x1="${x}" x2="${x}" y1="${stripY - 4}" y2="${stripY + 26 + row * 16}" stroke="${col}" stroke-width="2" stroke-dasharray="${row ? '3 2' : ''}"/><text x="${x}" y="${stripY + 38 + row * 16}" text-anchor="${anchor}" font-size="11" font-weight="700" fill="${col}">${esc(label)}</text>`); };
+    mark(T.deadline, `발주 마감 ${T.deadline}`, T.deadline < T.today ? '#b91c1c' : '#c2410c', 0);
+    mark(T.today, `오늘 ${T.today}`, '#0f172a', 1);
+    mark(T.shortDay, `부족 시작 ${T.shortDay.slice(0, 7)}`, '#b91c1c', 2);
+  }
+  return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" role="img" aria-label="${esc(`월별 수요와 라인 CAPA${T.deadline ? `, 부족 시작 ${T.shortDay.slice(0, 7)}, 발주 마감 ${T.deadline}` : ', 계획 기간 안 부족 없음'}`)}">${p.join('')}</svg>`;
+}

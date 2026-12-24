@@ -12,10 +12,11 @@ export function agendaId(src, title) {
   return `a${h.toString(36)}`;
 }
 
-export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '', type = '', target = null, baseline = null }, today = '') {
+// due: 목표 기한(YYYY-MM-DD, 예: 발주 마감) · 형식이 틀리면 비움
+export function makeItem({ src, title, detail = '', owner = '생산기술', effect = '', type = '', target = null, baseline = null, due = '' }, today = '') {
   const s = clean(src, 30); const t = clean(title, 160);
   if (!t) throw new Error('안건 제목이 비어 있습니다.');
-  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: '', status: '진행', added: today, type: PROCESS[type] ? type : guessType(t, s), stage: 0, history: [], ...effectFields(target, baseline, null) };
+  return { id: agendaId(s, t), src: s, title: t, detail: clean(detail, 300), owner: AGENDA_OWNERS.includes(owner) ? owner : '생산기술', effect: clean(effect, 120), due: /^\d{4}-\d{2}-\d{2}$/.test(String(due)) ? String(due) : '', status: '진행', added: today, type: PROCESS[type] ? type : guessType(t, s), stage: 0, history: [], ...effectFields(target, baseline, null) };
 }
 
 // 효과 확인 대상(설비·알람)과 기준(담을 때)·적용 후 지표

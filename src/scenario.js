@@ -6,6 +6,7 @@ import { validateOption } from './invest.js';
 import { lineCapacity } from './capa.js';
 import { parseSequenceCsv } from './sequence.js';
 import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix } from './mix.js';
+import { validatePlan, PLAN_MAX_MONTHS } from './plan.js';
 
 export const SCENARIO_APP = 'line-capa-simulator';
 export const SCENARIO_VERSION = 1;
@@ -26,7 +27,7 @@ export function makeScenario(data, { name = '', savedAt = new Date().toISOString
 export function cleanScenarioData(d, ctx) {
   const errors = []; const warnings = [];
   if (!isObj(d)) return { errors: ['data 칸이 없습니다.'], warnings, data: null };
-  const known = new Set(['cellMix', 'customEquips', 'hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
+  const known = new Set(['cellPlan', 'cellMix', 'customEquips', 'hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
   for (const [k] of entries(d)) if (!known.has(k)) warnings.push(`모르는 칸 '${k}'는 건너뜀`);
   const out = {};
   out.hours = num(d.hours, 1, 744) ? d.hours : (errors.push('월 가동 시간[h/월]은 1~744여야 합니다.'), null);
@@ -79,6 +80,19 @@ export function cleanScenarioData(d, ctx) {
     const x = { on: m.on, models: m.models.map((md) => ({ name: str(md.name, 30) ? md.name : '', share: md.share, f: nums(md.f, 'CT 배수') })), setupMin: nums(m.setupMin, '전환 시간'), changes: m.changes };
     for (const e of validateMix({ ...x, on: true }, names, out.hours, out.cellSteps[c.id])) errors.push(`${c.name} 혼류: ${e}`);
     out.cellMix[c.id] = x;
+  }
+  // 월별 수요 계획(null = 예시 계획 · 없으면 예시)
+  out.cellPlan = {};
+  for (const c of ctx.cells) {
+    const p = d.cellPlan?.[c.id];
+    if (p === undefined || p === null) { out.cellPlan[c.id] = null; continue; }
+    if (!isObj(p) || !Array.isArray(p.months) || p.months.length > PLAN_MAX_MONTHS || !p.months.every(isObj)) { errors.push(`${c.name}: 월별 수요 계획 형식이 맞지 않습니다.`); out.cellPlan[c.id] = null; continue; }
+    const x = { start: str(p.start, 7) ? p.start : '', months: p.months.map((m) => ({ demand: m.demand, shares: Array.isArray(m.shares) ? m.shares.slice(0, MIX_MAX_MODELS) : null })), leadWeeks: p.leadWeeks, installWeeks: p.installWeeks };
+    const mx = out.cellMix[c.id];
+    const mixOk = mx?.on && !validateMix(mx, (ctx.defaultSteps[c.id] || []).map((s) => s.name), out.hours, out.cellSteps[c.id]).length;
+    if (!mixOk && x.months.some((m) => m.shares)) { warnings.push(`${c.name}: 혼류가 꺼져 있어 달별 모델 비율은 건너뜀`); x.months.forEach((m) => { m.shares = null; }); }
+    for (const e of validatePlan(x, mixOk ? mx : null)) errors.push(`${c.name} 수요 계획: ${e}`);
+    out.cellPlan[c.id] = x;
   }
   out.budgetM = num(d.budgetM, 0, 1e6) ? d.budgetM : (errors.push('예산[백만원]은 0~1,000,000이어야 합니다.'), 0);
   const sm = d.sim;

@@ -4,6 +4,7 @@ import { withSimDefaults, validateSim, lossWaterfall } from './linesim.js';
 import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from './downtime.js';
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
 import { econSensitivity } from './sensitivity.js';
+import { defaultPlan, validatePlan, planTimeline, addMonths, PLAN_MIN_MONTHS, PLAN_MAX_MONTHS } from './plan.js';
 import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix, mixDetail, shareSweep, sampleMix, factorOf } from './mix.js';
 import { makeScenario, parseScenario, cleanScenarioData, compareScenarios, SCENARIO_MAX_BYTES } from './scenario.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
@@ -13,7 +14,7 @@ import { etaS } from './progress.js';
 import { compareEffect, AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
 import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, effectMetrics, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
-import { tornado, mixSweep, hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
+import { tornado, mixSweep, planChart, hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
 import { rankCombos, bestWithin } from './portfolio.js';
 import { RAW_HEAD, CONVERT_DEFAULTS } from './convert.js';
 const RAW_NAMES_UI = Object.fromEntries(LOG_MACHINES.map((m, i) => [m.eq, `${m.slot}-0${i + 1}`])); // lossjobs.RAW_NAMES와 같은 규칙(시연 원본 자동 연결)
@@ -110,6 +111,7 @@ const state = {
   cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
   cellMix: Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])), // 혼류(여러 모델) 입력 · 끄면 단일 제품
   mixView: 'all', // 혼류 카드: 'all' = 종합, 숫자 = 모델 위치
+  cellPlan: Object.fromEntries(CELLS.map((c) => [c.id, null])), // 월별 수요 계획(null = 예시: 다음 달부터 6개월 매달 +5 %)
   selection: { ...DEFAULT_SELECTION }, // 지금 설치된(적용한) 설비
   swapSlot: 'AOI', // 교체를 검토할 자리
   draft: {}, // 변경안 { [자리]: 후보 id } · 적용 전
@@ -525,6 +527,7 @@ function renderCapa() {
     <span class="muted">가동률 = 실가동 시간 ÷ 계획 가동 시간 · 재작업률 = 재작업 수 ÷ 투입 수 · 입력을 바꾸면 바로 다시 계산합니다.</span>
   </section>
   ${mixSection()}
+  ${planSection()}
   ${body}
   ${nextStep('line')}`;
   $main.querySelectorAll('input[data-k]').forEach((el) => el.addEventListener('change', () => {
@@ -641,6 +644,45 @@ function lineChart(rows, demand) {
     <text x="4" y="12" font-size="11" fill="#1d4ed8">처리량 [개/월]</text>
     <text x="${W - 4}" y="12" text-anchor="end" font-size="11" fill="#c2410c">리드타임 [h]</text>
   </svg>`;
+}
+
+// ---------- 월별 수요 → 부족 달 → 발주 마감 ----------
+const planOf = (cid) => state.cellPlan[cid] || defaultPlan(today(), state.cellDemand[cid]);
+const planEdit = () => (state.cellPlan[state.cellSel] ||= JSON.parse(JSON.stringify(planOf(state.cellSel)))); // 고치는 순간 예시를 내 계획으로
+function planSection() {
+  const P = planOf(state.cellSel); const mx = state.cellMix[state.cellSel];
+  const mixOn = mx.on && !validateMix(mx, state.steps.map((x) => x.name), state.hours, state.steps).length;
+  const errs = validatePlan(P, mixOn ? mx : null);
+  const baseErrs = state.steps.flatMap(validateStep);
+  const head = `<div class="head"><h2>월별 수요 → 부족한 달 → 설비 발주 마감</h2><span class="muted">${state.cellPlan[state.cellSel] ? '내 계획' : '예시: 다음 달부터 6개월 · 지금 수요에서 매달 +5 %'} · 리드타임·설치 기간은 가정값(실제 견적·일정으로 바꾸세요) · 지금 설치 기준 정적 CAPA</span></div>`;
+  const ctl = `<div class="head">
+    <label class="f">시작 달 <input type="month" id="plStart" value="${esc(P.start)}"></label>
+    <label class="f">기간 [개월] <select id="plLen">${[3, 6, 9, 12, 18, 24].map((n) => `<option ${P.months.length === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <label class="f">발주 → 입고 [주] <input type="number" class="cap-in" id="plLead" min="0" max="156" step="1" value="${P.leadWeeks}"></label>
+    <label class="f">설치·검증 [주] <input type="number" class="cap-in" id="plInst" min="0" max="156" step="1" value="${P.installWeeks}"></label>
+    <label class="f">매달 증가 [%] <input type="number" class="cap-in" id="plGrow" step="1" value="5"></label><button type="button" class="btn ghost" id="plFill">지금 수요에서 채우기</button>
+  </div>`;
+  const table = `<div class="scroll"><table><thead><tr><th>달</th><th>수요 [개/월]</th>${mixOn ? mx.models.map((m) => `<th>${esc(m.name)} 비율 [%]</th>`).join('') : ''}</tr></thead><tbody>
+    ${P.months.map((mo, i) => `<tr><td>${esc(addMonths(P.start, i))}</td><td><input type="number" class="cap-in" data-pd="${i}" min="0" step="500" value="${mo.demand}" aria-label="${esc(addMonths(P.start, i))} 수요 [개/월]"></td>
+      ${mixOn ? mx.models.map((m, k) => `<td><input type="number" class="cap-in" data-ps="${i}" data-pk="${k}" min="0" max="100" step="5" value="${mo.shares ? mo.shares[k] : ''}" placeholder="${m.share}" aria-label="${esc(addMonths(P.start, i))} ${esc(m.name)} 비율 [%]"></td>`).join('') : ''}</tr>`).join('')}
+  </tbody></table></div>${mixOn ? '<p class="muted" style="margin:0">비율 칸을 비우면 위 제품 구성 비율을 씁니다.</p>' : ''}`;
+  if (errs.length || baseErrs.length) return `<section class="card" aria-label="월별 수요 계획">${head}${ctl}${table}<ul class="errors" role="alert">${(errs.length ? errs : ['위 입력값 오류를 먼저 고쳐 주세요.']).map((e) => `<li>${esc(e)}</li>`).join('')}</ul></section>`;
+  let T;
+  try { T = planTimeline(state.steps, mixOn ? mx : null, state.hours, P, today()); } catch (e) { return `<section class="card" aria-label="월별 수요 계획">${head}${ctl}${table}<ul class="errors" role="alert"><li>${esc(e.message)}</li></ul></section>`; }
+  const endYm = addMonths(P.start, P.months.length - 1);
+  let verdict;
+  if (T.first === null) verdict = `<div class="verdict ok" role="status"><strong>✓ ${esc(P.start)} ~ ${esc(endYm)} 동안 CAPA가 수요를 맞춥니다</strong> · 가장 빠듯한 달 ${esc(T.rows.reduce((a, r) => (r.capacity - r.demand < a.capacity - a.demand ? r : a)).ym)}</div>`;
+  else {
+    const r = T.rows[T.first];
+    const need = T.peak.map((x) => `${esc(x.name)} +${int(x.extra)}대`).join(' · ');
+    const nowShort = T.first === 0 && state.demand > lineCapacity(calcSteps(), state.hours, state.demand).capacity;
+    verdict = `<div class="verdict warn" role="status"><strong>⚠ ${esc(r.ym)}부터 ${int(r.gap)} 개/월 부족</strong>${nowShort ? ' <span class="muted">(지금 수요도 이미 CAPA보다 큼)</span>' : ''}(병목 ${esc(r.bottleneck)}) → <strong>발주 마감 ${esc(T.deadline)}</strong> ${T.late ? `<strong class="bad">(이미 ${int(-T.daysLeft)}일 지남 · 일정 앞당기기나 다른 대책 필요)</strong>` : `(${int(T.daysLeft)}일 남음)`}<br>계획 기간 안 가장 모자란 달 기준 같은 설비 추가 시 필요: ${need || '–'} <span class="muted">· 교체 후보는 ①, 설비를 늘리지 않는 대책은 ②·④·⑤에서</span>
+      <span class="no-print" style="margin-left:6px">${agendaBtn({ src: '② 월별 수요', title: `${curCell().name.split('·')[0].trim()} ${r.ym} CAPA 부족 대비 설비 발주(${T.peak.map((x) => x.name).join(', ')})`, detail: `${r.ym}부터 ${int(r.gap)} 개/월 부족 · 필요 ${T.peak.map((x) => `${x.name} +${x.extra}대`).join(', ')} · 리드타임 ${P.leadWeeks}주 + 설치 ${P.installWeeks}주`, type: 'part', due: T.deadline })}</span></div>`;
+  }
+  const warn = T.horizonShort ? `<p class="verdict warn" role="note">⚠ 계획 기간(오늘부터 ${esc(endYm)} 말)이 발주 → 입고 + 설치 ${T.weeks}주보다 짧습니다. 부족을 늦게 발견할 수 있으니 기간을 늘려 보세요.</p>` : '';
+  const chart = planChart(T.rows, T.first === null ? {} : { today: T.today, deadline: T.deadline, shortDay: T.shortDay, leadWeeks: P.leadWeeks, installWeeks: P.installWeeks, endDay: `${addMonths(P.start, P.months.length)}-01` });
+  return `<section class="card" aria-label="월별 수요 계획">${head}${ctl}${verdict}${warn}<div class="scroll">${chart}</div>${legend([['수요(맞춤)', '#cbd5e1'], ['수요(부족)', '#fca5a5'], ['라인 CAPA', '#1d4ed8'], ['발주 → 입고', '#93c5fd'], ['설치·검증', '#c4b5fd']])}
+    <details class="more"><summary>달별 수요·비율 고치기</summary>${table}</details></section>`;
 }
 
 // ---------- 혼류(여러 모델) ----------
@@ -846,6 +888,17 @@ function bindSim() {
     render();
     runJob(kind, args).then((r) => { state.simBusy = ''; done(r); render(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   };
+  $main.querySelector('#plStart')?.addEventListener('change', (e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) { planEdit().start = e.target.value; render(); } });
+  $main.querySelector('#plLen')?.addEventListener('change', (e) => { const P = planEdit(); const n = Number(e.target.value); const last = P.months[P.months.length - 1]; while (P.months.length < n) P.months.push({ demand: last.demand, shares: last.shares ? [...last.shares] : null }); P.months.length = n; render(); });
+  $main.querySelector('#plLead')?.addEventListener('change', (e) => { planEdit().leadWeeks = Number(e.target.value); render(); });
+  $main.querySelector('#plInst')?.addEventListener('change', (e) => { planEdit().installWeeks = Number(e.target.value); render(); });
+  $main.querySelector('#plFill')?.addEventListener('click', () => { const g = Number($main.querySelector('#plGrow').value) || 0; const P = planEdit(); P.months.forEach((m, i) => { m.demand = Math.max(0, Math.round(state.demand * (1 + (g / 100) * (i + 1)))); }); render(); });
+  $main.querySelectorAll('[data-pd]').forEach((el) => el.addEventListener('change', () => { planEdit().months[Number(el.dataset.pd)].demand = Number(el.value); render(); }));
+  $main.querySelectorAll('[data-ps]').forEach((el) => el.addEventListener('change', () => {
+    const mo = planEdit().months[Number(el.dataset.ps)]; const mx = state.cellMix[state.cellSel];
+    if (el.value === '' && mo.shares) { mo.shares = null; render(); return; } // 비우면 기본 비율
+    mo.shares ||= mx.models.map((m) => m.share); mo.shares[Number(el.dataset.pk)] = Number(el.value); render();
+  }));
   const MX = () => state.cellMix[state.cellSel];
   const nm = () => state.steps.map((x) => x.name);
   $main.querySelector('#mixOn')?.addEventListener('change', (e) => { MX().on = e.target.checked; render(); });
@@ -1948,7 +2001,7 @@ function availLinkHtml(res) {
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function viewDirty(view) {
   if (view === 'layout') return !sameJson(state.selection, DEFAULT_SELECTION) || Object.keys(state.draft).length > 0 || CELLS.some((c) => state.cellDemand[c.id] !== c.demand || state.cellMargin[c.id] !== c.marginWon) || state.budgetM !== 800 || state.pfOnlyFit;
-  if (view === 'line') return state.hours !== HOURS || !sameJson(state.sim, SIM_DEFAULT()) || CELLS.some((c) => !sameJson(state.cellMix[c.id], MIX_DEFAULT())) || CELLS.some((c) => !sameJson(state.cellSteps[c.id], defaultCellSteps(c.id, state.selection)));
+  if (view === 'line') return state.hours !== HOURS || !sameJson(state.sim, SIM_DEFAULT()) || CELLS.some((c) => !sameJson(state.cellMix[c.id], MIX_DEFAULT()) || state.cellPlan[c.id] !== null) || CELLS.some((c) => !sameJson(state.cellSteps[c.id], defaultCellSteps(c.id, state.selection)));
   if (view === 'seq') return Object.values(state.seqEdits).some((e) => Object.keys(e).length > 0) || state.equipSel !== state.selection.AOI || state.equips.length !== equipList().length || !!state.autoText || Object.values(state.audit).some(Boolean);
   if (view === 'down') { const d = DT_DEFAULT(); return ['csv', 'autoRemainPct', 'lossWonPerHour', 'kitInvestM', 'lineStep'].some((k) => state.dt[k] !== d[k]) || Object.keys(state.dtApplied).length > 0; }
   if (view === 'loss') { const d = LOSS_DEFAULT(); return state.loss.name !== d.name || state.loss.thresholdS !== null || !sameJson(state.loss.ownerOf, d.ownerOf) || !!state.conv.raw || Object.keys(state.logAvail).length > 0; }
@@ -1971,7 +2024,7 @@ function resetView(view) {
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false; syncEquip(Object.keys(SLOTS));
   }
   if (view === 'line') {
-    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null; state.invOpts = null; state.invOptsEdited = false; state.cellMix = Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])); state.mixView = 'all';
+    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null; state.invOpts = null; state.invOptsEdited = false; state.cellMix = Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])); state.mixView = 'all'; state.cellPlan = Object.fromEntries(CELLS.map((c) => [c.id, null]));
     for (const c of CELLS) state.cellSteps[c.id] = defaultCellSteps(c.id, state.selection);
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false;
   }
@@ -1988,7 +2041,7 @@ function scenarioData() {
   const L = state.loss; const sample = L.name === LOSS_DEFAULT().name;
   const d = state.dt;
   return JSON.parse(JSON.stringify({
-    hours: state.hours, cellSel: state.cellSel, cellSteps: state.cellSteps, cellMix: state.cellMix, cellDemand: state.cellDemand, cellMargin: state.cellMargin, selection: state.selection,
+    hours: state.hours, cellSel: state.cellSel, cellSteps: state.cellSteps, cellMix: state.cellMix, cellPlan: state.cellPlan, cellDemand: state.cellDemand, cellMargin: state.cellMargin, selection: state.selection,
     budgetM: state.budgetM, sim: state.sim, invOpts: state.invOpts, pfOnlyFit: state.pfOnlyFit,
     dt: { csv: d.csv, name: d.name, autoRemainPct: d.autoRemainPct, lossWonPerHour: d.lossWonPerHour, kitInvestM: d.kitInvestM, lineStep: d.lineStep },
     dtApplied: state.dtApplied, logAvail: state.logAvail, logAvailAuto: state.logAvailAuto,
@@ -2000,7 +2053,7 @@ function scenarioData() {
 function applyScenario(data) {
   resetAll();
   state.hours = data.hours; state.cellSel = data.cellSel; state.selection = { ...data.selection };
-  state.cellSteps = JSON.parse(JSON.stringify(data.cellSteps)); state.cellMix = JSON.parse(JSON.stringify(data.cellMix)); state.mixView = 'all'; state.cellDemand = { ...data.cellDemand }; state.cellMargin = { ...data.cellMargin };
+  state.cellSteps = JSON.parse(JSON.stringify(data.cellSteps)); state.cellMix = JSON.parse(JSON.stringify(data.cellMix)); state.mixView = 'all'; state.cellPlan = JSON.parse(JSON.stringify(data.cellPlan)); state.cellDemand = { ...data.cellDemand }; state.cellMargin = { ...data.cellMargin };
   state.budgetM = data.budgetM; state.sim = { ...data.sim }; state.invOpts = data.invOpts ? data.invOpts.map((o) => ({ ...o })) : null; state.invOptsEdited = !!data.invOpts; state.pfOnlyFit = data.pfOnlyFit;
   state.dt = { ...DT_DEFAULT(), ...data.dt }; state.dtApplied = JSON.parse(JSON.stringify(data.dtApplied));
   state.logAvail = JSON.parse(JSON.stringify(data.logAvail)); state.logAvailAuto = data.logAvailAuto;
