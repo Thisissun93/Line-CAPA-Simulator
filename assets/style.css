@@ -180,3 +180,26 @@ details.more[open] > summary { margin-bottom: 6px; }
 .effrow .chg { font-size: 12px; }
 .storybar .resets { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 .storybar .dirty { color: #b45309; font-size: 12px; font-weight: 700; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 12px; font-size: 12px; }
+.toc a { padding: 3px 10px; border: 1px solid #cbd5e1; border-radius: 14px; color: #1e3a8a; text-decoration: none; background: #fff; }
+.toc a:hover, .toc a:focus-visible { background: #eff6ff; border-color: #93c5fd; }
+section.card:focus { outline: none; } section.card:focus-visible { outline: 3px solid #93c5fd; }
+.totop { position: fixed; right: 18px; bottom: 18px; z-index: 20; padding: 10px 14px; border-radius: 22px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; font: inherit; font-size: 13px; box-shadow: 0 4px 12px rgba(15,23,42,.2); cursor: pointer; }
+svg [role="button"]:focus { outline: none; } svg [role="button"]:focus-visible rect:first-of-type { stroke: #1d4ed8; stroke-width: 4; }
+dialog#gloss { max-width: 760px; width: calc(100% - 32px); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+dialog#gloss::backdrop { background: rgba(15,23,42,.45); }
+.gloss { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; font-size: 14px; line-height: 1.5; }
+.gloss dt { font-weight: 700; color: #0f172a; } .gloss dd { margin: 0; color: #334155; }
+.swipehint { margin: -6px 0 10px; font-size: 12px; }
+@media (max-width: 760px) {
+  .seg.story { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+  .seg.story button { white-space: normal; padding: 8px 4px; font-size: 12px; line-height: 1.3; }
+  .concl { position: static; flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x mandatory; }
+  .concl button { flex: 0 0 78%; scroll-snap-align: start; }
+  .card { overflow-x: auto; }
+  .two { grid-template-columns: 1fr; }
+  .storybar .resets { margin-left: 0; }
+  .gloss { grid-template-columns: 1fr; } .gloss dd { margin-bottom: 6px; }
+  .effrow { grid-template-columns: 1fr; }
+}
+@media print { .toc, .totop, .swipehint, #glossBtn { display: none !important; } }
