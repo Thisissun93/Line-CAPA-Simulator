@@ -152,3 +152,13 @@ test('혼류 시뮬레이션: 일부 회차에만 완성이 있어도 리드타�
   if (counts.some((c) => c > 0)) { assert.ok(Number.isFinite(r.byModel[1].avgLeadH)); assert.ok(Number.isFinite(r.byModel[1].p90LeadH)); }
   else assert.ok(Number.isNaN(r.byModel[1].avgLeadH));
 });
+
+test('혼류 시뮬레이션: 전환이 아주 적어도 한 바퀴(묶음 × 칸 수)가 한 달 CAPA 안에 들어간다', () => {
+  const mx = { on: true, models: [{ name: 'A', share: 50, f: {} }, { name: 'B', share: 50, f: { [NAMES[0]]: 2 } }], setupMin: {}, changes: 1 };
+  const M = mixSimModels(ST, mx, HOURS);
+  const cap = lineCapacity(applyMix(ST, mx, HOURS), HOURS, 0).capacity;
+  assert.ok(M.lot * M.lots.length <= cap);
+  assert.ok(M.clipped && M.effChanges > 1);
+  const r = simulateLine(applyMix(ST, mx, HOURS), { hours: HOURS, warmupHours: 0, reps: 2, seed: 7, models: M });
+  assert.ok(r.byModel.every((x) => x.throughput.mean > 0)); // 두 모델 모두 완성
+});

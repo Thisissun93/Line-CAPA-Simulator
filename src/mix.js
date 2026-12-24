@@ -134,6 +134,10 @@ export function mixSimModels(steps, mix, hours) {
   }
   const sw = lots.filter((k, j) => k !== lots[(j + 1) % N]).length;
   const cap = lineCapacity(applyMix(steps, mix, hours), hours, 0).capacity;
-  const lot = mix.changes > 0 && sw > 0 ? Math.max(1, Math.round((cap * (sw / N)) / mix.changes)) : 1;
-  return { names: mix.models.map((m) => m.name), rel, lots, lot };
+  // 한 바퀴(lot × N개)가 한 달 CAPA를 넘으면 측정 시간 안에 비율이 안 나오므로 lot ≤ CAPA ÷ N으로 자른다
+  //   이때 실제 월 전환 횟수(effChanges)는 입력보다 많아질 수 있어 화면에 함께 보여 준다.
+  const want = mix.changes > 0 && sw > 0 ? Math.max(1, Math.round((cap * (sw / N)) / mix.changes)) : 1;
+  const lot = Math.max(1, Math.min(want, Math.floor(cap / N)));
+  const effChanges = lot > 1 || mix.changes > 0 ? (cap * (sw / N)) / lot : 0;
+  return { names: mix.models.map((m) => m.name), rel, lots, lot, effChanges, clipped: lot < want };
 }

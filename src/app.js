@@ -694,7 +694,7 @@ const MIX_COL = ['#1d4ed8', '#c2410c', '#15803d', '#7c3aed'];
 function mixSimHtml(mx, D) {
   const sr = state.simRes && state.simRes.key === simKey() ? state.simRes.res : null;
   const sm = simModels();
-  const how = sm ? `투입: ${sm.lot === 1 ? '1개씩 고르게 섞음(전환 0회)' : `모델별 ${int(sm.lot)}개씩 묶어 차례로(월 약 ${int(mx.changes)}회 전환)`}` : '';
+  const how = sm ? `투입: ${sm.lot === 1 && !mx.changes ? '1개씩 고르게 섞음(전환 0회)' : `모델별 ${int(sm.lot)}개씩 묶어 차례로(시뮬레이션 월 약 ${int(sm.effChanges)}회 전환${sm.clipped || Math.abs(sm.effChanges - mx.changes) > Math.max(1, mx.changes * 0.1) ? ` · 입력 ${int(mx.changes)}회와 다름: 한 달 안에 비율이 다 나오도록 묶음을 줄임` : ''})`}` : '';
   if (!sr?.byModel) return `<h3 class="sub">혼류 시뮬레이션 · 모델별 WIP·리드타임</h3><p class="muted" style="margin:0">아래 '시뮬레이션 실행'을 누르면 모델마다 다른 CT로 부품을 흘려 모델별 완성 수·WIP·리드타임을 봅니다. ${esc(how)}</p>`;
   const B = sr.byModel.map((x, k) => ({ ...x, name: mx.models[k].name }));
   return `<h3 class="sub">혼류 시뮬레이션 · 모델별 완성 vs 수요 [개/월]</h3>
