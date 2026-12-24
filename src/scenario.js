@@ -5,7 +5,7 @@ import { validateSimStep } from './linesim.js';
 import { validateOption } from './invest.js';
 import { lineCapacity } from './capa.js';
 import { parseSequenceCsv } from './sequence.js';
-import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix } from './mix.js';
+import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix } from './mix.js';
 
 export const SCENARIO_APP = 'line-capa-simulator';
 export const SCENARIO_VERSION = 1;
@@ -64,10 +64,20 @@ export function cleanScenarioData(d, ctx) {
     const m = d.cellMix?.[c.id];
     const names = (ctx.defaultSteps[c.id] || []).map((s) => s.name);
     if (m === undefined) { out.cellMix[c.id] = MIX_DEFAULT(); continue; }
-    const nums = (o) => Object.fromEntries(entries(isObj(o) ? o : {}).filter(([k, v]) => names.includes(k) && typeof v === 'number' && Number.isFinite(v)));
+    // 알려진 단계 칸에 숫자가 아닌 값이 있으면 오류(조용히 기본값으로 바꾸지 않음), 모르는 단계 칸은 경고 후 버림
+    const nums = (o, what) => {
+      if (o !== undefined && !isObj(o)) { errors.push(`${c.name} 혼류: ${what} 형식이 맞지 않습니다.`); return {}; }
+      const r = {};
+      for (const [k, v] of entries(o || {})) {
+        if (!names.includes(k)) { warnings.push(`${c.name} 혼류: 모르는 단계 '${String(k).slice(0, 30)}'의 ${what}는 건너뜀`); continue; }
+        if (typeof v !== 'number' || !Number.isFinite(v)) { errors.push(`${c.name} 혼류: ${k} ${what}가 숫자가 아닙니다.`); continue; }
+        r[k] = v;
+      }
+      return r;
+    };
     if (!isObj(m) || typeof m.on !== 'boolean' || !Array.isArray(m.models) || m.models.length < 1 || m.models.length > MIX_MAX_MODELS || !m.models.every(isObj)) { errors.push(`${c.name}: 제품 구성(혼류) 형식이 맞지 않습니다.`); out.cellMix[c.id] = MIX_DEFAULT(); continue; }
-    const x = { on: m.on, models: m.models.map((md) => ({ name: str(md.name, 30) ? md.name : '', share: md.share, f: nums(md.f) })), setupMin: nums(m.setupMin), changes: m.changes };
-    for (const e of validateMix({ ...x, on: true }, names, out.hours)) errors.push(`${c.name} 혼류: ${e}`);
+    const x = { on: m.on, models: m.models.map((md) => ({ name: str(md.name, 30) ? md.name : '', share: md.share, f: nums(md.f, 'CT 배수') })), setupMin: nums(m.setupMin, '전환 시간'), changes: m.changes };
+    for (const e of validateMix({ ...x, on: true }, names, out.hours, out.cellSteps[c.id])) errors.push(`${c.name} 혼류: ${e}`);
     out.cellMix[c.id] = x;
   }
   out.budgetM = num(d.budgetM, 0, 1e6) ? d.budgetM : (errors.push('예산[백만원]은 0~1,000,000이어야 합니다.'), 0);
@@ -154,8 +164,9 @@ export function parseScenario(text, ctx) {
 // 두 시나리오의 셀별 정적 CAPA 비교(지금 화면 vs 파일)
 export function compareScenarios(a, b, cells) {
   return cells.map((c) => {
-    const ra = lineCapacity(a.cellSteps[c.id], a.hours, a.cellDemand[c.id]);
-    const rb = lineCapacity(b.cellSteps[c.id], b.hours, b.cellDemand[c.id]);
+    const eff = (s) => applyMix(s.cellSteps[c.id], s.cellMix?.[c.id], s.hours); // 혼류를 반영한 등가 단계로 비교
+    const ra = lineCapacity(eff(a), a.hours, a.cellDemand[c.id]);
+    const rb = lineCapacity(eff(b), b.hours, b.cellDemand[c.id]);
     return { id: c.id, name: c.name, capA: ra.capacity, capB: rb.capacity, bnA: ra.bottleneck, bnB: rb.bottleneck, demandA: a.cellDemand[c.id], demandB: b.cellDemand[c.id], shortA: ra.shortfall, shortB: rb.shortfall };
   });
 }

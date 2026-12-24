@@ -7,7 +7,7 @@ export function legend(items) {
 }
 
 // 가로 누적 막대. rows = [{ label, sub?, segs: [{ v, color, name }] }], unit = 값 단위, max = 축 최대(없으면 자동)
-export function hbars(rows, { unit = '', max = null, labelW = 150, width = 760, rowH = 26, valueText = null, refLine = null } = {}) {
+export function hbars(rows, { unit = '', max = null, labelW = 150, width = 760, rowH = 26, valueText = null, refLine = null, title = '' } = {}) {
   const tot = rows.map((r) => r.segs.reduce((a, s) => a + Math.max(0, s.v), 0));
   const M = max ?? Math.max(1e-9, ...tot, refLine?.v ?? 0);
   const plotW = width - labelW - 90;
@@ -28,7 +28,7 @@ export function hbars(rows, { unit = '', max = null, labelW = 150, width = 760, 
     const x = labelW + (refLine.v / M) * plotW;
     parts.push(`<line x1="${x}" y1="4" x2="${x}" y2="${H - 14}" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3"/><text x="${x}" y="${H - 2}" text-anchor="middle" font-size="11" fill="#dc2626">${esc(refLine.label)}</text>`);
   }
-  return `<svg viewBox="0 0 ${width} ${H}" width="100%" role="img">${parts.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${H}" width="100%" role="img"${title ? ` aria-label="${esc(title)}"` : ''}>${parts.join('')}</svg>`;
 }
 
 // 전·후 비교 막대(같은 행에 두 줄): rows = [{ label, a, b, hi? }], ref = 기준선(예: 수요)

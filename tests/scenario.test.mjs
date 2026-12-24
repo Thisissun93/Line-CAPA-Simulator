@@ -115,3 +115,15 @@ test('혼류 입력도 왕복하고, 이전 파일(cellMix 없음)은 단일 제
   const bad = base(); bad.cellMix.L3 = { ...sampleMix(bad.cellSteps.L3.map((x) => x.name)) }; bad.cellMix.L3.models[0].share = 10;
   assert.throws(() => parseScenario(file(bad), ctx), /비율 합/);
 });
+
+test('혼류 숫자 칸에 문자열이 오면 거부(조용히 기본값으로 바꾸지 않음) · compareScenarios는 혼류를 반영', () => {
+  const d = base(); d.cellMix.L3 = sampleMix(d.cellSteps.L3.map((x) => x.name));
+  const t = JSON.parse(file(d)); t.data.cellMix.L3.models[1].f[d.cellSteps.L3[0].name] = '2';
+  assert.throws(() => parseScenario(JSON.stringify(t), ctx), /숫자가 아닙니다/);
+  const t2 = JSON.parse(file(d)); t2.data.cellMix.L3.setupMin[d.cellSteps.L3[0].name] = '60';
+  assert.throws(() => parseScenario(JSON.stringify(t2), ctx), /숫자가 아닙니다/);
+  const rows = compareScenarios(base(), d, CELLS);
+  const r = rows.find((x) => x.id === 'L3');
+  assert.notEqual(r.capA, r.capB);
+  assert.notEqual(r.bnA, r.bnB);
+});

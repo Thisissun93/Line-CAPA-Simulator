@@ -644,12 +644,13 @@ function lineChart(rows, demand) {
 }
 
 // ---------- 혼류(여러 모델) ----------
-function mixTag() { const m = state.cellMix[state.cellSel]; return m?.on && !validateMix(m, state.steps.map((x) => x.name), state.hours).length ? `<span class="muted">혼류 ${m.models.length}모델 · </span>` : ''; }
+function mixTag() { const m = state.cellMix[state.cellSel]; return m?.on && !validateMix(m, state.steps.map((x) => x.name), state.hours, state.steps).length ? `<span class="muted">혼류 ${m.models.length}모델 · </span>` : ''; }
 const MIX_COL = ['#1d4ed8', '#c2410c', '#15803d', '#7c3aed'];
 function mixSection() {
   const mx = state.cellMix[state.cellSel];
   const base = state.steps; const names = base.map((x) => x.name);
-  const errs = validateMix(mx, names, state.hours);
+  const errs = validateMix(mx, names, state.hours, base);
+  const baseErrs = [...base.flatMap(validateStep), ...(state.hours > 0 ? [] : ['월 가동 시간 오류']), ...(state.demand >= 0 ? [] : ['월 수요 오류'])];
   const head = `<div class="head"><h2>제품 구성(혼류) · 여러 모델을 섞어 만들면</h2><span class="muted">모델별 CT 배수(기준 = 위 입력 1.0) · 월 수요 비율 · 모델 전환 정지를 넣으면 ①~⑥ 모든 계산이 '등가 단일 제품'으로 바뀜</span>
     <div class="controls"><label class="f"><input type="checkbox" id="mixOn" ${mx.on ? 'checked' : ''}> 혼류 계산</label><button type="button" class="btn ghost" id="mixSample">예시 3모델 채우기</button></div></div>`;
   if (!mx.on) return `<section class="card" aria-label="제품 구성 혼류">${head}<p class="muted" style="margin:0">지금은 단일 제품으로 계산합니다. '예시 3모델 채우기'로 모델 구성에 따라 병목이 어떻게 바뀌는지 볼 수 있습니다.</p></section>`;
@@ -663,6 +664,7 @@ function mixSection() {
     </tbody></table></div>
     <div class="head"><button type="button" class="btn ghost" id="mixAdd" ${mx.models.length >= MIX_MAX_MODELS ? 'disabled' : ''}>모델 추가</button><span class="muted">등가 CT = 기준 CT × Σ 비율 × 배수 · 전환 정지[h/월·대] = 전환 시간 × 횟수 ÷ 60(계획 정지로 더함 · 설비마다 전환한다고 봄) · 가동률에 이미 모델 교체 시간이 들어 있으면 전환 시간을 0으로</span></div>`;
   if (errs.length) return `<section class="card" aria-label="제품 구성 혼류">${head}${inputs}<ul class="errors" role="alert">${errs.map((e) => `<li>${esc(e)}</li>`).join('')}<li>입력이 맞을 때까지 혼류를 반영하지 않고 단일 제품으로 계산합니다.</li></ul></section>`;
+  if (baseErrs.length) return `<section class="card" aria-label="제품 구성 혼류">${head}${inputs}<p class="muted" role="status">위 입력값 오류를 먼저 고치면 혼류 결과를 보여 줍니다.</p></section>`;
   const D = mixDetail(base, mx, state.hours, state.demand);
   const single = lineCapacity(base, state.hours, state.demand);
   const v = state.mixView === 'all' || !mx.models[state.mixView] ? 'all' : Number(state.mixView);
@@ -676,7 +678,7 @@ function mixSection() {
       <h3 class="sub">모델별 수요 vs 혼류 생산 [개/월]</h3>
       <div class="scroll">${beforeAfter(D.models.map((m) => ({ label: m.name, a: m.demand, b: m.output, hi: m.output < m.demand })), { unit: '개/월', aText: '수요', bText: '생산', labelW: 100, title: '모델별 수요 대 혼류 생산' })}</div>
       <h3 class="sub">단계별 실효 시간 중 모델 몫 [s/개] · 가장 긴 단계 = 혼류 병목 · Takt보다 길면 수요 미달</h3>
-      <div class="scroll">${hbars(D.load.map((r) => ({ label: `${r.name}${r.name === D.bottleneck ? ' · 병목' : ''}`, segs: r.parts.map((x, i) => ({ v: x.v, color: MIX_COL[i], name: x.name })) })), { unit: 's/개', labelW: 170, refLine: D.taktS ? { v: D.taktS, label: `Takt ${f1(D.taktS)} s/개` } : null })}</div>
+      <div class="scroll">${hbars(D.load.map((r) => ({ label: `${r.name}${r.name === D.bottleneck ? ' · 병목' : ''}`, segs: r.parts.map((x, i) => ({ v: x.v, color: MIX_COL[i], name: x.name })) })), { unit: 's/개', labelW: 170, refLine: D.taktS ? { v: D.taktS, label: `Takt ${f1(D.taktS)} s/개` } : null, title: `단계별 실효 시간 중 모델 몫과 Takt ${D.taktS ? f1(D.taktS) : ''} s/개, 병목 ${D.bottleneck}` })}</div>
       ${legend(mx.models.map((m, i) => [m.name, MIX_COL[i]]))}
       <p class="muted" style="margin:0">실효 시간 = CT × (1 + 재작업률) ÷ (가동률 × 설비 대수) · 가동률은 모델 전환 정지를 뺀 값 · 모델별 WIP·리드타임은 아직 계산하지 않습니다(등가 단일 제품 시뮬레이션).</p>`;
   } else {
@@ -702,7 +704,7 @@ function simSection(staticRes) {
   const busy = state.simBusy;
   const names = steps.map((s) => s.name);
   const inputs = `<div class="scroll"><table class="simtbl"><thead><tr><th>단계</th>${SIM_COLS.map(([, l]) => `<th>${l}</th>`).join('')}<th>MTBF [min] · 고장 몫 가동률에서 계산</th></tr></thead><tbody>
-    ${steps.map((s, i) => `<tr><td><strong>${esc(s.name)}</strong></td>${SIM_COLS.map(([k, l, st]) => (k === 'buffer' && i === 0 ? '<td class="muted">자재 무한 공급</td>' : `<td><input type="number" class="cap-in" data-si="${i}" data-sk="${k}" step="${st}" value="${s[k]}" aria-label="${esc(s.name)} ${l}"></td>`)).join('')}<td>${(() => { const au = (s.plannedH || 0) < state.hours ? Math.min(1, s.availability / (1 - (s.plannedH || 0) / state.hours)) : 1; return au >= 1 ? '고장 없음' : int((s.mttrMin * au) / (1 - au)); })()}</td></tr>`).join('')}
+    ${state.steps.map((s, i) => `<tr><td><strong>${esc(s.name)}</strong></td>${SIM_COLS.map(([k, l, st]) /* 입력 칸은 화면 입력 단계(혼류 반영 전) 값 */ => (k === 'buffer' && i === 0 ? '<td class="muted">자재 무한 공급</td>' : `<td><input type="number" class="cap-in" data-si="${i}" data-sk="${k}" step="${st}" value="${s[k]}" aria-label="${esc(s.name)} ${l}"></td>`)).join('')}<td>${(() => { const au = (s.plannedH || 0) < state.hours ? Math.min(1, s.availability / (1 - (s.plannedH || 0) / state.hours)) : 1; return au >= 1 ? '고장 없음' : int((s.mttrMin * au) / (1 - au)); })()}</td></tr>`).join('')}
     </tbody></table></div>`;
   let out = '';
   if (sr) {
@@ -2054,7 +2056,7 @@ function scenCompareHtml() {
     <div class="controls no-print"><label class="btn ghost" for="cmpFile">비교할 시나리오 파일 고르기</label><input type="file" id="cmpFile" accept=".json,application/json" class="sr-only">${c ? '<button type="button" class="btn ghost" id="cmpLoad">이 파일 불러오기</button><button type="button" class="btn ghost" id="cmpClear">비교 닫기</button>' : ''}</div></div>`;
   if (!c) return `<section class="card" aria-label="시나리오 비교">${head}<p class="muted" style="margin:0">위 '시나리오 저장'으로 A안·B안을 파일로 남긴 뒤, 여기서 하나를 골라 지금 화면과 나란히 봅니다.</p></section>`;
   let rows;
-  try { rows = compareScenarios({ hours: state.hours, cellSteps: state.cellSteps, cellDemand: state.cellDemand }, c.data, CELLS); } catch (e) { return `<section class="card" aria-label="시나리오 비교">${head}<ul class="errors" role="alert"><li>${esc(e.message)}</li></ul></section>`; }
+  try { rows = compareScenarios({ hours: state.hours, cellSteps: state.cellSteps, cellDemand: state.cellDemand, cellMix: state.cellMix }, c.data, CELLS); } catch (e) { return `<section class="card" aria-label="시나리오 비교">${head}<ul class="errors" role="alert"><li>${esc(e.message)}</li></ul></section>`; }
   return `<section class="card" aria-label="시나리오 비교">${head}
     <p style="margin:4px 0 8px"><strong>파일: ${esc(c.name)}</strong>${c.savedAt && localTime(c.savedAt) ? ` <span class="muted">(저장 ${esc(localTime(c.savedAt))})</span>` : ''}</p>
     <div class="kpis">${kpi('수요 미달 셀 [곳]', `${rows.filter((r) => r.shortA > 0).length} → <strong>${rows.filter((r) => r.shortB > 0).length}</strong>`, '지금 → 파일')}${kpi('병목이 바뀐 셀 [곳]', `${rows.filter((r) => r.bnA !== r.bnB).length}`, rows.filter((r) => r.bnA !== r.bnB).map((r) => esc(r.name.split('·')[0].trim())).join(' · ') || '없음')}</div>

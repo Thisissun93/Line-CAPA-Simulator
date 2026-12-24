@@ -13,7 +13,8 @@ export const MIX_DEFAULT = () => ({ on: false, models: [{ name: '모델 A', shar
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 export const factorOf = (m, step) => (fin(m.f?.[step]) ? m.f[step] : 1);
 
-export function validateMix(mix, stepNames, hours) {
+// steps를 주면 계획 정지 + 전환 정지가 월 가동 시간을 넘지 않는지와 등가 가동률 > 0도 본다.
+export function validateMix(mix, stepNames, hours, steps = null) {
   const e = [];
   if (!mix || !mix.on) return e;
   const ms = mix.models;
@@ -31,7 +32,11 @@ export function validateMix(mix, stepNames, hours) {
   for (const s of stepNames) {
     const t = fin(mix.setupMin?.[s]) ? mix.setupMin[s] : 0;
     if (!(t >= 0 && t <= 1440)) e.push(`${s}: 전환 시간[min/회]은 0~1,440이어야 합니다.`);
-    else if (fin(hours) && hours > 0 && Number.isInteger(mix.changes) && (t * mix.changes) / 60 >= hours) e.push(`${s}: 전환 시간 합 ${Math.round((t * mix.changes) / 6) / 10} h/월이 월 가동 시간 ${hours} h/월 이상입니다.`);
+    else if (fin(hours) && hours > 0 && Number.isInteger(mix.changes)) {
+      const st = steps?.find((x) => x.name === s);
+      const planned = fin(st?.plannedH) ? st.plannedH : 0;
+      if (planned + (t * mix.changes) / 60 >= hours) e.push(`${s}: 계획 정지 ${Math.round(planned * 10) / 10} h/월 + 전환 정지 ${Math.round((t * mix.changes) / 6) / 10} h/월이 월 가동 시간 ${hours} h/월 이상입니다. 전환 시간·횟수를 줄여 주세요.`);
+    }
   }
   return e;
 }
@@ -40,7 +45,7 @@ export function validateMix(mix, stepNames, hours) {
 export function applyMix(steps, mix, hours) {
   if (!mix || !mix.on) return steps;
   const names = steps.map((s) => s.name);
-  if (validateMix(mix, names, hours).length) return steps;
+  if (validateMix(mix, names, hours, steps).length) return steps;
   return steps.map((s) => {
     const ctF = mix.models.reduce((a, m) => a + (m.share / 100) * factorOf(m, s.name), 0);
     const coH = ((fin(mix.setupMin?.[s.name]) ? mix.setupMin[s.name] : 0) * mix.changes) / 60;

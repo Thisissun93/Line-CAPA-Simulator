@@ -94,3 +94,10 @@ test('mixDetail 실효 시간: 월 가동 시간 × 3600 ÷ 가장 긴 실효 �
   assert.ok(Math.abs((HOURS * 3600) / top.totalS - D.capacity) < 1e-6);
   assert.ok(Math.abs(D.taktS - (HOURS * 3600) / cell.demand) < 1e-9);
 });
+
+test('validateMix(steps): 계획 정지 + 전환 정지가 월 가동 시간 이상이면 오류이고 반영하지 않는다', () => {
+  const st = ST.map((s) => ({ ...s, plannedH: 50, plannedPerMonth: 5, availability: 0.8 }));
+  const mx = { on: true, models: [{ name: '모델 A', share: 100, f: {} }], setupMin: { [NAMES[0]]: 60 }, changes: 60 }; // 60 h
+  assert.ok(validateMix(mx, NAMES, 100, st).some((e) => e.includes('계획 정지')));
+  assert.equal(applyMix(st, mx, 100), st);
+});
