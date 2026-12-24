@@ -881,7 +881,7 @@ function bindCapaSeg() {
     try { const it = makeItem(withBaseline(JSON.parse(b.dataset.agenda)), today()); state.agenda = addItem(state.agenda, it); saveAgenda(); state.flash = `회의 안건에 담았습니다: ${it.title} (⑥ 회의 자료에서 정리)`; } catch { return; }
     const y = window.scrollY; render(); window.scrollTo({ top: y });
   }));
-  $main.querySelectorAll('[data-cv]').forEach((b) => b.addEventListener('click', () => { if (state.capaView !== b.dataset.cv) { try { history.pushState(null, '', `#${b.dataset.cv}`); } catch { /* 무시 */ } } state.capaView = b.dataset.cv; render(); window.scrollTo({ top: 0 }); }));
+  $main.querySelectorAll('[data-cv]').forEach((b) => b.addEventListener('click', () => { state.capaView = b.dataset.cv; render(); window.scrollTo({ top: 0 }); }));
   $main.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => {
     const v = b.dataset.reset;
     if (v === 'all') resetAll(); else { resetView(v); state.flash = `${(STORY.find((x) => x[0] === v) || ['', '이 화면'])[1]} 값을 처음으로 되돌렸습니다`; }
@@ -2005,6 +2005,8 @@ function render() {
   enhance();
 }
 // 그린 뒤 공통 손보기: 접근성 이름, 휴대폰 차트 폭, 화면 안 바로 가기, 용어 풀이, 주소(#화면) 맞추기
+let routeView = null; // 마지막으로 주소에 적은 화면
+let fromPop = false; // 뒤로·앞으로 가기로 그린 중
 const NARROW = () => window.matchMedia('(max-width: 760px)').matches;
 function enhance() {
   for (const svg of $main.querySelectorAll('svg')) {
@@ -2044,8 +2046,12 @@ function enhance() {
   if (gb && !gb.dataset.bound) { gb.dataset.bound = '1'; gb.addEventListener('click', () => { if (dlg.open) return; if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); }); }
   dlg.querySelector('#glossClose').onclick = () => (dlg.close ? dlg.close() : dlg.removeAttribute('open'));
   // 주소에 화면 이름(#loss 등): 링크 공유·뒤로 가기
+  // 화면이 바뀌었으면(탭·다음 단계·바로 가기 버튼 어느 쪽이든) 기록에 쌓고, 같은 화면 안 변화·처음 열기·뒤로 가기는 바꾸기만
   const want = state.capaView === 'report' && state.repCell ? `#report=${state.repCell}` : `#${state.capaView}`;
-  if (location.hash !== want) { try { history.replaceState(null, '', want); } catch { /* 주소 못 바꿔도 화면은 유지 */ } }
+  if (location.hash !== want) {
+    try { if (routeView && routeView !== state.capaView && !fromPop) history.pushState(null, '', want); else history.replaceState(null, '', want); } catch { /* 주소 못 바꿔도 화면은 유지 */ }
+  }
+  routeView = state.capaView; fromPop = false;
 }
 // 맨 위로(긴 화면)
 const $top = document.createElement('button'); $top.type = 'button'; $top.className = 'totop no-print'; $top.textContent = '↑ 맨 위로'; $top.hidden = true;
@@ -2063,5 +2069,5 @@ function fromHash() {
   return false;
 }
 fromHash();
-window.addEventListener('popstate', () => { if (fromHash()) { render(); window.scrollTo({ top: 0 }); } }); // 뒤로·앞으로 가기
+window.addEventListener('popstate', () => { if (fromHash()) { fromPop = true; render(); window.scrollTo({ top: 0 }); } }); // 뒤로·앞으로 가기
 render();
