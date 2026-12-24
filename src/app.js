@@ -4,7 +4,7 @@ import { withSimDefaults, validateSim, lossWaterfall } from './linesim.js';
 import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from './downtime.js';
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
 import { econSensitivity } from './sensitivity.js';
-import { makeScenario, parseScenario, cleanScenarioData, compareScenarios } from './scenario.js';
+import { makeScenario, parseScenario, cleanScenarioData, compareScenarios, SCENARIO_MAX_BYTES } from './scenario.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
@@ -1504,7 +1504,8 @@ function renderSeq() {
     const p = parseSequenceCsv(text);
     if (p.errors.length) { state.seqMsg = { ok: false, lines: [`${file.name}: 등록하지 않았습니다.`, ...p.errors.slice(0, 8), ...(p.errors.length > 8 ? [`외 ${p.errors.length - 8}건`] : [])] }; render(); return; }
     const name = ($main.querySelector('#eqName').value.trim() || file.name.replace(/\.csv$/i, '')).slice(0, 60);
-    const id = `U${state.equips.length + 1}`;
+    let k = state.equips.length + 1; while (state.equips.some((x) => x.id === `U${k}`)) k++; // 불러온 설비 id와 겹치지 않게
+    const id = `U${k}`;
     state.equips.push({ id, name, steps: p.steps, drawing: null, csv: text }); // csv: 시나리오 저장용 원문
     state.equipSel = id;
     state.seqMsg = { ok: true, lines: [`'${name}' 등록 · 동작 ${p.steps.length}개 · 아래 설계 단계 권고를 확인하세요.`] };
@@ -1817,7 +1818,7 @@ function bindConvert() {
   $main.querySelectorAll('[data-cv-opt]').forEach((el) => el.addEventListener('change', () => { const k = el.dataset.cvOpt; C.opts[k] = el.tagName === 'SELECT' ? el.value : Math.max(0, Number(el.value) || 0); runConvert(); }));
   $main.querySelectorAll('[data-cv-map]').forEach((el) => el.addEventListener('change', () => { if (el.value) C.map[el.dataset.cvMap] = el.value; else delete C.map[el.dataset.cvMap]; runConvert(); }));
   $main.querySelector('#cvReset')?.addEventListener('click', () => { C.opts = { ...CONVERT_DEFAULTS }; runConvert(); });
-  $main.querySelector('#cvApply')?.addEventListener('click', () => { if (!C.res) return; C.applied = true; state.loss.name = `변환한 로그 · ${C.name}`; state.loss.csv = C.res.csv; state.loss.timerCsv = ''; runLoss('lossAnalyze', C.res.csv); });
+  $main.querySelector('#cvApply')?.addEventListener('click', () => { if (!C.res) return; C.applied = true; state.loss.name = `변환한 로그 · ${C.name}`; state.loss.csv = C.res.csv; state.loss.timerCsv = ''; state.loss.timerCustom = false; state.loss.pendingTimer = ''; runLoss('lossAnalyze', C.res.csv); });
   $main.querySelector('#cvDl')?.addEventListener('click', () => C.res && download('변환_상태로그.csv', C.res.csv, 'text/csv'));
 }
 
@@ -1950,6 +1951,7 @@ function saveScenario() {
   const what = [...changed.map((x) => `${x} 적용`), ...dem, ...edited];
   const name = `${what.length ? what.slice(0, 3).join(' · ') + (what.length > 3 ? ` 외 ${what.length - 3}건` : '') : '처음값'} · ${stamp}`;
   const blob = new Blob([makeScenario(r.data, { name, savedAt: now.toISOString() })], { type: 'application/json' });
+  if (blob.size > SCENARIO_MAX_BYTES) { state.scenMsg = { ok: false, lines: [`시나리오 파일이 ${f1(blob.size / 1024 / 1024)} MB로 불러오기 한도(${SCENARIO_MAX_BYTES / 1024 / 1024} MB)를 넘어 저장하지 않았습니다.`, '직접 등록한 설비나 직접 넣은 로그를 줄여 주세요.'] }; render(); return; }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = `capa-scenario-${stamp}.json`; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1958,7 +1960,7 @@ function saveScenario() {
 }
 function readScenarioFile(file, done) {
   if (!file) return;
-  if (file.size > 8 * 1024 * 1024) { state.scenMsg = { ok: false, lines: ['파일이 너무 큽니다(최대 8 MB).'] }; render(); return; }
+  if (file.size > SCENARIO_MAX_BYTES) { state.scenMsg = { ok: false, lines: [`파일이 너무 큽니다(최대 ${SCENARIO_MAX_BYTES / 1024 / 1024} MB).`] }; render(); return; }
   const fr = new FileReader();
   fr.onload = () => { try { done(parseScenario(String(fr.result), scenarioCtx()), file.name); } catch (e) { state.scenMsg = { ok: false, lines: [`불러오지 못했습니다(${file.name}): 바뀐 값은 없습니다.`, ...String(e.message).split('\n')] }; render(); } };
   fr.onerror = () => { state.scenMsg = { ok: false, lines: ['파일을 읽지 못했습니다.'] }; render(); };
