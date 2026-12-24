@@ -56,7 +56,7 @@ test('perturbSteps: 원본 불변, 가동률은 계획 정지 몫 안으로 자�
   const a = perturbSteps(raw, { avail: 0.5 }, 300);
   assert.deepEqual(raw, LEGACY_STEPS);
   assert.ok(a.clipped);
-  a.steps.forEach((s, i) => { const o = withSimDefaults(LEGACY_STEPS[i]); assert.ok(s.availability < 1 - (o.plannedH || 0) / 300); });
+  a.steps.forEach((s, i) => { const o = withSimDefaults(LEGACY_STEPS[i]); assert.ok(s.availability <= 1 - (o.plannedH || 0) / 300 + 1e-12); });
   const c = perturbSteps(raw, { ct: 0.05 }, 300);
   c.steps.forEach((s, i) => { const o = withSimDefaults(LEGACY_STEPS[i]); assert.ok(Math.abs(s.ctMin - o.ctMin * 1.05) < 1e-12); assert.ok(s.idealCtMin <= s.ctMin + 1e-12); });
   assert.equal(perturbSteps(raw, { avail: 0.01 }, 300).clipped, false);
@@ -100,4 +100,22 @@ test('tornado: 화면 읽기용 role=img와 이름, 이름은 이스케이프', 
   const svg = tornado([{ label: 'a', lo: { v: 1, text: '−', keep: true }, hi: { v: Infinity, text: '+', keep: false, to: '<b>' } }], 2, { title: '민감도 <x>' });
   assert.match(svg, /role="img" aria-label="민감도 &lt;x&gt;"/);
   assert.ok(!svg.includes('<b>'));
+});
+
+test('perturbSteps: 고장 없음 한도에 있으면 +는 그대로(나빠지지 않음), 한도가 지금 값보다 낮아도 오류 없이 방향 유지', () => {
+  const atCeil = [{ ...LEGACY_STEPS[0], availability: 0.99, plannedH: 3 }];
+  const up = perturbSteps(atCeil, { avail: 0.02 }, 300).steps[0];
+  assert.ok(up.availability >= 0.99 - 1e-12 && up.availability <= 0.99 + 1e-12);
+  const odd = [{ ...LEGACY_STEPS[0], availability: 0.0005, plannedH: 299.85 }];
+  const u2 = perturbSteps(odd, { avail: 0.02 }, 300).steps[0];
+  const d2 = perturbSteps(odd, { avail: -0.02 }, 300).steps[0];
+  assert.ok(u2.availability >= 0.0005 && d2.availability > 0 && d2.availability <= 0.0005);
+});
+
+test('tornado: 두 끝이 서로 다른 안으로 바뀌면 각자 표시, 같으면 묶음', async () => {
+  const { tornado } = await import('../src/charts.js');
+  const diff = tornado([{ label: '수요', lo: { v: 1, text: '−30 %', keep: false, to: '안A' }, hi: { v: 3, text: '+30 %', keep: false, to: '안C' } }], 2);
+  assert.ok(diff.includes('−30 %: → 안A / +30 %: → 안C'));
+  const same = tornado([{ label: '수요', lo: { v: 1, text: '−30 %', keep: false, to: '안A' }, hi: { v: 3, text: '+30 %', keep: false, to: '안A' } }], 2);
+  assert.ok(same.includes('−30 % · +30 %: → 안A'));
 });

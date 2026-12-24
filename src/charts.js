@@ -269,7 +269,9 @@ export function tornado(rows, center, { unit = '', width = 980, labelW = 190, ri
       parts.push(`<text x="${x1 + (left ? -8 : 8)}" y="${y + 6}" text-anchor="${left ? 'end' : 'start'}" font-size="11" fill="#334155">${esc(e.text)} · ${Number.isFinite(e.v) ? `${esc(n1(e.v))} ${esc(unit)}` : esc(infText)}</text>`);
     }
     const flips = [r.lo, r.hi].filter((e) => !e.keep);
-    parts.push(`<text x="${width - rightW + 22}" y="${m}" dominant-baseline="middle" font-size="12" font-weight="${flips.length ? 700 : 400}" fill="${flips.length ? '#b91c1c' : '#15803d'}">${flips.length ? esc(`${flips.map((e) => e.text).join(' · ')}: → ${flips[0].to || ''}`) : '1순위 유지'}</text>`);
+    // 끝마다 자기 결과를 쓴다(두 끝이 같은 안으로 바뀔 때만 묶음)
+    const flipTxt = flips.length === 2 && flips[0].to === flips[1].to ? `${flips[0].text} · ${flips[1].text}: → ${flips[0].to || ''}` : flips.map((e) => `${e.text}: → ${e.to || ''}`).join(' / ');
+    parts.push(`<text x="${width - rightW + 22}" y="${m}" dominant-baseline="middle" font-size="12" font-weight="${flips.length ? 700 : 400}" fill="${flips.length ? '#b91c1c' : '#15803d'}">${flips.length ? esc(flipTxt) : '1순위 유지'}<title>${esc(flips.length ? flipTxt : '1순위 유지')}</title></text>`);
   });
   parts.push(`<text x="${labelW}" y="${H - 4}" font-size="11" fill="#15803d">← 짧아짐(좋아짐)</text><text x="${labelW + plotW}" y="${H - 4}" text-anchor="end" font-size="11" fill="#c2410c">길어짐(나빠짐) →</text>`);
   return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" font-family="inherit" role="img" aria-label="${esc(title)}">${parts.join('')}</svg>`;

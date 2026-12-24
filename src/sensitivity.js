@@ -51,7 +51,7 @@ export function econSensitivity(inv, { demand, marginWon }, d = 0.2) {
 }
 
 // 물리 가정을 바꾼 단계 배열(원본은 바꾸지 않음).
-// avail: 가동률 ± 값(0.02 = 2 %p) · 고장이 있는 단계(가동률 < 1, MTTR > 0)만, 계획 정지 몫을 넘지 않게 자른다.
+// avail: 가동률 ± 값(0.02 = 2 %p) · 고장이 있는 단계(가동률 < 1, MTTR > 0)만, 고장 없음 한도(1 − 계획 정지 몫)를 넘지 않게 자른다.
 // ct: 사이클타임 × (1 + 값), 이상 CT도 같은 비율.
 export function perturbSteps(rawSteps, { avail = 0, ct = 0 }, hours) {
   let clipped = false;
@@ -59,10 +59,12 @@ export function perturbSteps(rawSteps, { avail = 0, ct = 0 }, hours) {
     const s = withSimDefaults(raw);
     let out = { ...s };
     if (avail && s.availability < 1 && s.mttrMin > 0) {
-      const max = 1 - (hours > 0 ? (s.plannedH || 0) / hours : 0) - 1e-3; // 이보다 높으면 고장이 없어야 함
-      // 아래쪽은 0이 되지 않게 지금 값의 절반까지만(나쁜 쪽 가정이 좋은 쪽으로 뒤집히면 안 됨)
-      const v = Math.min(max, Math.max(s.availability * 0.5, s.availability + avail));
-      if (Math.abs(v - (s.availability + avail)) > 1e-12) clipped = true;
+      // 위쪽 한도 = 고장이 없을 때 가동률(1 − 계획 정지 몫). 그 값이면 시뮬레이션은 고장 없음으로 돈다.
+      // 방향은 뒤집지 않는다: +는 지금 값 이상, −는 지금 값 이하이고 0보다 크게(지금 값의 절반까지).
+      const ceil = Math.max(s.availability, 1 - (hours > 0 ? (s.plannedH || 0) / hours : 0));
+      const want = s.availability + avail;
+      const v = avail > 0 ? Math.min(ceil, want) : Math.max(s.availability * 0.5, want);
+      if (Math.abs(v - want) > 1e-12) clipped = true;
       out.availability = v;
     }
     if (ct) { out.ctMin = s.ctMin * (1 + ct); out.idealCtMin = s.idealCtMin * (1 + ct); }
