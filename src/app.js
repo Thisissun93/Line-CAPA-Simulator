@@ -730,6 +730,7 @@ const paybackTxt = (m) => (Number.isFinite(m) ? (m < 1 ? `${f1(m * 30)} 일` : `
 function sensNow(ir) {
   const d = state.sim.sensPct / 100;
   const econ = econSensitivity(ir, { demand: state.demand, marginWon: state.cellMargin[state.cellSel] }, d);
+  if (!econ) return null; // 투자안이 없으면 민감도도 없음
   const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
   const phys = state.sensRes && state.sensRes.key === key ? state.sensRes.res : null;
   const top3 = ir.rows.slice(0, 3);
@@ -739,20 +740,20 @@ function sensNow(ir) {
     const e = (side) => { const c = cs.find((x) => x.side === side); const me = c.rows.find((x) => x.idx === 0); return { v: me.paybackMonths, text: c.text, keep: !c.noGain && c.topIdx === 0, to: c.noGain ? '투자 불필요' : top3[c.topIdx]?.label, noGain: c.noGain, clipped: c.clipped }; };
     return { label: `${name} ${name === '가동률' ? `±${PHYS.availPp * 100} %p` : `±${PHYS.ctPct * 100} %`}`, lo: e('lo'), hi: e('hi'), phys: true };
   }) : [];
-  const econRows = econ.params.map((p) => ({ label: `${p.name} ±${state.sim.sensPct} %`, lo: { v: p.lo.payback, text: `−${state.sim.sensPct} %`, keep: p.lo.keep, to: p.lo.noGain ? '투자 불필요' : p.lo.top.label }, hi: { v: p.hi.payback, text: `+${state.sim.sensPct} %`, keep: p.hi.keep, to: p.hi.noGain ? '투자 불필요' : p.hi.top.label }, p }));
+  const econRows = econ.params.map((p) => ({ label: `${p.name} ±${state.sim.sensPct} %`, lo: { v: p.lo.payback, text: `−${state.sim.sensPct} %`, keep: p.lo.keep, noGain: p.lo.noGain, to: p.lo.noGain ? '투자 불필요' : p.lo.top.label }, hi: { v: p.hi.payback, text: `+${state.sim.sensPct} %`, keep: p.hi.keep, noGain: p.hi.noGain, to: p.hi.noGain ? '투자 불필요' : p.hi.top.label }, p }));
   const rows = [...econRows, ...physRows].sort((a, b) => { const sw = (r) => (Number.isFinite(r.lo.v) && Number.isFinite(r.hi.v) ? Math.abs(r.hi.v - r.lo.v) : Infinity); return sw(b) - sw(a); });
   const flipRows = rows.filter((r) => !r.lo.keep || !r.hi.keep);
   return { econ, phys, rows, flipRows, key, top3, keep: !flipRows.length };
 }
 function sensSection(ir) {
   const S = sensNow(ir);
-  if (!S.econ) return '';
+  if (!S) return '';
   const busy = state.simBusy === 'sens';
   const flipText = (p) => (p.scaleAll ? '모든 안에 똑같이 곱해져 순위는 안 바뀜' : p.flip?.noGain ? `<strong class="bad">${sgnPct(p.flip.pct)}</strong>부터 어떤 안도 더 팔 수 없음(수요 ≤ 지금 처리량) → 투자 불필요` : p.flip ? `<strong class="bad">${sgnPct(p.flip.pct)}</strong>부터 '${esc(p.flip.to)}'가 1순위` : '±50 % 안에서는 안 바뀜');
   return `
   <section class="card" aria-label="투자 결정 민감도">
     <div class="head"><h2>투자 결정 민감도 · 가정이 틀려도 1순위가 그대로인가</h2><span class="muted">지표 = 지금 1순위 '${esc(S.econ.top.label)}'의 회수 기간 · 순위 기준은 위 표와 같음(회수 기간 짧은 순)</span></div>
-    <div class="verdict ${S.keep ? 'ok' : 'warn'}" role="status"><strong>${S.keep ? '✓ 1순위 유지' : '⚠ 1순위가 바뀔 수 있음'}</strong> · ${S.keep ? `아래 가정이 모두 ±${state.sim.sensPct} %${S.phys ? `, 가동률 ±${PHYS.availPp * 100} %p, 사이클타임 ±${PHYS.ctPct * 100} %` : ''} 틀려도 '${esc(S.econ.top.label)}'가 1순위입니다.${S.phys ? '' : ' 가동률·사이클타임은 아래 단추로 확인하세요.'}` : `${S.flipRows.map((r) => { const nm = esc(r.label.replace(/ ±.*$/, '')); if (r.p?.flip) return r.p.flip.noGain ? `${nm}가 ${sgnPct(r.p.flip.pct)} ${r.p.flip.pct < 0 ? '이하' : '이상'}이면 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${sgnPct(r.p.flip.pct)}부터 '${esc(r.p.flip.to)}'가 1순위`; return [r.lo, r.hi].filter((x) => !x.keep).map((e) => (e.noGain ? `${nm} ${esc(e.text)}에서는 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${esc(e.text)}에서 '${esc(e.to)}'가 1순위`)).join(' · '); }).join(' · ')}. 이 가정부터 현장 값으로 확인하세요.`}</div>
+    <div class="verdict ${S.keep ? 'ok' : 'warn'}" role="status"><strong>${S.keep ? '✓ 1순위 유지' : '⚠ 1순위가 바뀔 수 있음'}</strong> · ${S.keep ? `아래 가정이 모두 ±${state.sim.sensPct} %${S.phys ? `, 가동률 ±${PHYS.availPp * 100} %p, 사이클타임 ±${PHYS.ctPct * 100} %` : ''} 틀려도 '${esc(S.econ.top.label)}'가 1순위입니다.${S.phys ? '' : ' 가동률·사이클타임은 아래 단추로 확인하세요.'}` : `${S.flipRows.map((r) => { const nm = esc(r.label.replace(/ ±.*$/, '')); const first = r.p?.flip ? ` (처음 바뀌는 지점 ${sgnPct(r.p.flip.pct)})` : ''; return [r.lo, r.hi].filter((x) => !x.keep).map((e) => (e.noGain ? `${nm} ${esc(e.text)}에서는 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${esc(e.text)}에서 '${esc(e.to)}'가 1순위`)).join(' · ') + first; }).join(' · ')}. 이 가정부터 현장 값으로 확인하세요.`}</div>
     <div class="head">
       <label class="f">경제 가정 변화 폭 <select id="sensPct">${[10, 20, 30].map((v) => `<option value="${v}" ${state.sim.sensPct === v ? 'selected' : ''}>±${v} %</option>`).join('')}</select></label>
       <button type="button" class="btn ghost" id="runSens" ${busy || state.simBusy ? 'disabled' : ''}>${busy ? '계산 중…' : S.phys ? '가동률·사이클타임 다시 확인' : `가동률·사이클타임까지 확인 (상위 ${S.top3.length}안 · 시뮬레이션 ${4 * (S.top3.length + 1)}회)`}</button>
@@ -897,7 +898,7 @@ function conclusionBar() {
         chips.push(['line', '라인', `동적 병목 <strong>${esc(sr.bottleneck)}</strong> · 시뮬레이션 ${int(sr.throughput.mean)} 개/월 · 수요 대비 <strong class="${short > 0 ? 'bad' : 'ok'}">${short > 0 ? `−${int(short)}` : `+${int(-short)}`}</strong>`]);
       } else chips.push(['line', '라인', `정적 병목 <strong>${esc(res.bottleneck)}</strong> · ${int(res.capacity)} 개/월 · 수요 대비 ${res.shortfall > 0 ? `<strong class="bad">−${int(res.shortfall)}</strong>` : '충족'} <span class="muted">(시뮬레이션 전)</span>`]);
       const ir = state.invRes && state.invOpts && state.invRes.key === JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]) ? state.invRes.res : null;
-      if (ir && ir.rows[0]) chips.push(['line', '1순위 조치', `<strong>${esc(ir.rows[0].label)}</strong> · +${int(ir.rows[0].simDelta.mean)} 개/월 · 회수 ${Number.isFinite(ir.rows[0].paybackMonths) ? (ir.rows[0].paybackMonths < 1 ? `${f1(ir.rows[0].paybackMonths * 30)}일` : `${f1(ir.rows[0].paybackMonths)}개월`) : '불가'} · ${(() => { const S = sensNow(ir); return S.keep ? `<span class="ok">가정 ±${state.sim.sensPct} %에도 유지${S.phys ? '' : '(경제 가정)'}</span>` : '<strong class="bad">가정에 따라 바뀜</strong>'; })()}`]);
+      if (ir && ir.rows[0]) chips.push(['line', '1순위 조치', `<strong>${esc(ir.rows[0].label)}</strong> · +${int(ir.rows[0].simDelta.mean)} 개/월 · 회수 ${Number.isFinite(ir.rows[0].paybackMonths) ? (ir.rows[0].paybackMonths < 1 ? `${f1(ir.rows[0].paybackMonths * 30)}일` : `${f1(ir.rows[0].paybackMonths)}개월`) : '불가'} · ${(() => { const S = sensNow(ir); if (!S) return ''; return S.keep ? `<span class="ok">가정 ±${state.sim.sensPct} %에도 유지${S.phys ? '' : '(경제 가정)'}</span>` : '<strong class="bad">가정에 따라 바뀜</strong>'; })()}`]);
       else chips.push(['line', '1순위 조치', '<span class="muted">투자안 평가 실행 시 표시</span>']);
     }
   } catch { /* 입력 오류 화면에서 따로 알림 */ }
