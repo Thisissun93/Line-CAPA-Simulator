@@ -1,6 +1,7 @@
 // 설비 교체 시뮬레이터: 셀(라인)의 설비 자리마다 후보 설비를 골라 바꾸면
 // 설비 CT[s/개] → 단계 처리능력[개/월] → 라인 CAPA·병목·Takt time이 어떻게 바뀌는지 계산한다.
 // 화면(app.js)에는 계산을 두지 않고 여기서만 계산한다.
+import { part } from './progress.js';
 import { parseSequenceCsv, analyzeSequence, resOf } from './sequence.js';
 import { lineCapacity } from './capa.js';
 import { simulateLine, meanCi, withSimDefaults } from './linesim.js';
@@ -176,8 +177,8 @@ export function compareSwap({ cell, slots, models, before, after, hours, overrid
 
 // 교체 전·후 동적 시뮬레이션(같은 seed = 공통 난수로 짝지어 차이의 신뢰구간을 낸다)
 export function simCompare(stepsA, stepsB, { hours, warmupHours = 72, reps = 5, seed = 101 }) {
-  const a = simulateLine(stepsA, { hours, warmupHours, reps, seed });
-  const b = simulateLine(stepsB, { hours, warmupHours, reps, seed });
+  const a = part(0, 0.5, () => simulateLine(stepsA, { hours, warmupHours, reps, seed }), '교체 전');
+  const b = part(0.5, 1, () => simulateLine(stepsB, { hours, warmupHours, reps, seed }), '교체 후');
   return { a: a.throughput, b: b.throughput, aBn: a.bottleneck, bBn: b.bottleneck, diff: meanCi(b.runs.map((v, k) => v - a.runs[k])), aLeadH: a.avgLeadH, bLeadH: b.avgLeadH };
 }
 

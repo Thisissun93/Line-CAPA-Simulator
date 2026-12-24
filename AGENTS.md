@@ -12,7 +12,7 @@ Line CAPA Simulator는 반도체·PCB 후공정 설비의 CAPA·병목·Takt tim
 - `src/sequence.js`: 설비 동작 Sequence CSV 파싱, 자원 부하·유닛 점유·CT·병목, 간트, 설계 점검, 개선 기록·권고, LLM용 질문문
 - `src/downtime.js`: 작업 지침 CSV 파싱, 지침 vs 실측 판정, SMED 외부화, Auto kit 후보, 가동률 개선분
 - `src/statelog.js`: 설비 상태 로그(경광등 RUN/STOP/IDLE) 파싱, 대기 원인 추정, 짧은 정지 기준(Otsu), 순간 병목(Active Period), MTTR 쪼개기·작업자 교육 항목, 황색 전조, 타이머 여유값, 손실 담당 지도, 합성 로그 생성기 · `src/lossjobs.js`: 예시 로그 생성+분석 작업 · `src/charts.js`: 화면용 SVG 차트(계산 없음) · `src/automate.js`: 개선 아이디어 찾기 · `src/report.js`: 회의 안건·회의록 글·CSV·효과 비교 · `src/portfolio.js`: 공장 전체 투자 조합 · `src/convert.js`: 경광등 신호 → 상태 로그 변환
-- `src/simworker.js`: 시뮬레이션을 Web Worker에서 실행 · `src/rng.js`: 재현 가능한 난수
+- `src/simworker.js`: 시뮬레이션을 Web Worker에서 실행(진행률 메시지 포함) · `src/progress.js`: 계산 진행률(0~1, 구간 나눔) · `src/rng.js`: 재현 가능한 난수
 - `src/app.js`: 화면 그리기(계산 로직을 두지 않음)
 - 테스트: `npm test` (Node 20 이상, 외부 의존성 없음). `tests/fixtures.mjs`는 계산 엔진 회귀 테스트용 고정 예시로, 화면 예시를 바꿔도 건드리지 않는다.
 
@@ -38,7 +38,7 @@ Line CAPA Simulator는 반도체·PCB 후공정 설비의 CAPA·병목·Takt tim
 - **측정 가동률 연결**: 측정 가동률 = RUN ÷ (RUN + STOP)(대기 제외). 반영 시 원래 값을 기록하고, 되돌리기는 그 뒤 손으로 고친 값은 건드리지 않는다. 반영 중에는 ④ 결과가 바뀌면 다시 반영한다.
 - **효과 확인**: 기준 지표는 안건을 담을 때 저장하고, 적용 후는 같은 `effectMetrics`로 잰다. 판정은 건수 비율(포아송) 95 % 구간으로만 한다(평균 차이만으로 '효과 있음'을 내지 않는다).
 - **리셋**: 화면별 '이 화면 처음으로'와 '전체 처음으로'는 처음값 함수(LOSS_DEFAULT 등)를 쓰고, 다른 화면에 반영한 값(⑤·④ → ②)은 함께 되돌린다. 회의 안건은 전체 리셋에서도 지우지 않는다.
-- **접근성·사용성**: 누를 수 있는 SVG 요소는 role=button·tabindex=0·Enter/Space를 지원하고, 보이는 글자를 이름(aria-label) 앞에 그대로 넣는다. 그런 요소를 품은 svg는 role=group, 나머지 차트 svg는 role=img + 이름. 휴대폰 폭(390 px)에서 페이지 가로 넘침이 없어야 한다(차트는 카드 안에서만 옆으로 밀기). 화면 이름은 주소(#layout 등)와 맞추고 뒤로 가기를 지원한다. 용어 풀이(GLOSSARY)의 CAPA는 생산능력(capacity) 뜻으로 둔다.
+- **접근성·사용성**: 누를 수 있는 SVG 요소는 role=button·tabindex=0·Enter/Space를 지원하고, 보이는 글자를 이름(aria-label) 앞에 그대로 넣는다. 그런 요소를 품은 svg는 role=group, 나머지 차트 svg는 role=img + 이름. 휴대폰 폭(390 px)에서 페이지 가로 넘침이 없어야 한다(차트는 카드 안에서만 옆으로 밀기). 화면 이름은 주소(#layout 등)와 맞추고 뒤로 가기를 지원한다. 용어 풀이(GLOSSARY)의 CAPA는 생산능력(capacity) 뜻으로 둔다. 처음 안내(TOUR)는 화면을 막지 않고(고리는 pointer-events 없음) 건너뛰기·Esc·다시 보기를 지원하며, 브라우저에는 '봤음' 표시(`lcs-tour-v1`)만 저장한다. 진행률(`src/progress.js`)은 계산 결과를 바꾸면 안 되고(진행률 켬/끔 결과 동일 테스트 유지), 값이 줄어들지 않으며, 알릴 곳이 없으면 아무것도 하지 않는다.
 - **결론 띠**: 시뮬레이션·투자 결과가 현재 입력과 맞을 때만 그 값을 보여 주고, 아니면 정적 값과 '(시뮬레이션 전)'·'실행 시 표시'를 보여 준다.
 - **합성 데이터 표시**: 실제 라인 데이터처럼 보이게 하는 변경(배지·안내 문구 제거), 특정 회사 장비 모델명·화면을 넣는 변경은 허용하지 않는다.
 - **보안**: 업로드한 CSV·JSON 내용이나 파일 이름을 `innerHTML`에 넣을 때는 반드시 이스케이프한다. 외부 네트워크 요청, 추적 스크립트, 비밀 값, 외부 LLM API 호출 추가를 금지한다.

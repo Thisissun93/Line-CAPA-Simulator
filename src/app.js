@@ -6,6 +6,7 @@ import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './inv
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
+import { etaS } from './progress.js';
 import { compareEffect, AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
 import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, effectMetrics, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
@@ -62,7 +63,7 @@ function alertBox(msg) {
   $main.querySelector('.head')?.after(box);
 }
 function header(title, extra = '') {
-  return `<header class="head"><h1>${title}</h1><span class="badge">합성 데이터 · DEMO</span><button type="button" class="btn ghost sm" id="glossBtn" aria-haspopup="dialog">용어 풀이</button>${extra}</header>`;
+  return `<header class="head"><h1>${title}</h1><span class="badge">합성 데이터 · DEMO</span><button type="button" class="btn ghost sm" id="glossBtn" aria-haspopup="dialog">용어 풀이</button><button type="button" class="btn ghost sm" id="tourBtn">처음 안내</button>${extra}</header>`;
 }
 // 처음 보는 사람용 용어 풀이(쉬운 말 + 비유)
 const GLOSSARY = [
@@ -187,6 +188,8 @@ const clip = (t, n) => (t.length > n ? `${t.slice(0, Math.max(1, n - 1))}…` : 
 function layoutSvg(sums) {
   const W = 980; const rowH = 120; const H = CELLS.length * rowH + 20;
   const parts = [];
+  const ratio = (c) => (sums[c.id] ? sums[c.id].capacity / Math.max(1, state.cellDemand[c.id]) : Infinity);
+  const worstId = CELLS.reduce((a, c) => (ratio(c) < ratio(a) ? c : a), CELLS[0]).id; // 결론 띠 '가장 빠듯한 곳'과 같은 기준(처음 안내가 가리킴)
   CELLS.forEach((c, ci) => {
     const y = 20 + ci * rowH;
     parts.push(`<text x="10" y="${y + 14}" font-size="13" font-weight="700" fill="#0f172a">${esc(c.name)}</text>`);
@@ -212,7 +215,7 @@ function layoutSvg(sums) {
         const row = sum?.rows.find((r) => r.name === SLOTS[it.sid].stepName);
         const bn = sum && sum.bottleneck === SLOTS[it.sid].stepName;
         const sel = state.swapSlot === it.sid;
-        parts.push(`<g data-slot="${it.sid}" role="button" tabindex="0" aria-label="${esc(SLOTS[it.sid].stepName)} 교체 검토" style="cursor:pointer">
+        parts.push(`<g data-slot="${it.sid}"${bn && c.id === worstId ? ' data-tour="bn"' : ''} role="button" tabindex="0" aria-label="${esc(SLOTS[it.sid].stepName)} 교체 검토" style="cursor:pointer">
           <rect x="${x}" y="${y + 26}" width="${w}" height="72" rx="8" fill="${bn ? '#fee2e2' : '#dbeafe'}" stroke="${sel ? '#0f172a' : bn ? '#dc2626' : '#3b82f6'}" stroke-width="${sel ? 3 : 1.5}"/>
           <text x="${x + 10}" y="${y + 44}" font-size="12" font-weight="700" fill="#0f172a">${esc(SLOTS[it.sid].stepName)}${bn ? ' · 병목' : ''}</text>
           <text x="${x + 10}" y="${y + 61}" font-size="11" fill="#334155">${esc(clip(m.name, Math.floor((w - 20) / 11)))}</text>
@@ -533,15 +536,58 @@ function runJob(kind, args) {
   if (!worker && typeof Worker !== 'undefined') {
     try {
       worker = new Worker(new URL('./simworker.js', import.meta.url), { type: 'module' });
-      worker.onmessage = (e) => { const p = pending.get(e.data.id); if (!p) return; pending.delete(e.data.id); if (e.data.ok) p.resolve(e.data.result); else p.reject(new Error(e.data.error)); };
-      worker.onerror = (e) => { for (const p of pending.values()) p.reject(new Error(e.message || 'Worker 오류')); pending.clear(); worker = null; };
+      worker.onmessage = (e) => {
+        const p = pending.get(e.data.id); if (!p) return;
+        if (e.data.progress !== undefined) { jobProgress(e.data.id, e.data.progress, e.data.label); return; } // 진행률(결과 아님)
+        pending.delete(e.data.id); jobEnd(e.data.id, e.data.ok);
+        if (e.data.ok) p.resolve(e.data.result); else p.reject(new Error(e.data.error));
+      };
+      worker.onerror = (e) => { for (const id of pending.keys()) jobEnd(id, false); for (const p of pending.values()) p.reject(new Error(e.message || 'Worker 오류')); pending.clear(); worker = null; };
     } catch { worker = null; }
   }
   if (!worker) {
     // Worker를 못 쓰는 환경: 같은 계산을 화면 스레드에서 실행
     return Promise.all([import('./linesim.js'), import('./invest.js'), import('./layout.js'), import('./lossjobs.js')]).then(([L, I, Y, J]) => ({ line: L.simulateLine, sweep: L.bufferSweep, invest: I.evaluateOptions, swap: Y.simCompare, lossSample: J.lossSample, lossAnalyze: J.lossAnalyze, convertJob: J.convertJob, rawSample: J.rawSample, afterSample: J.afterSample })[kind](...args));
   }
-  return new Promise((resolve, reject) => { const id = ++jobId; pending.set(id, { resolve, reject }); worker.postMessage({ id, kind, args }); });
+  return new Promise((resolve, reject) => { const id = ++jobId; pending.set(id, { resolve, reject }); jobStart(id, kind); worker.postMessage({ id, kind, args }); });
+}
+
+// ---------- 계산 진행률(화면 아래 알림) ----------
+// 0.4 s 넘게 걸리는 계산만 보여 준다(짧은 계산은 깜빡이지 않게). 진행률은 Worker가 단계·반복마다 보낸다.
+const JOB_NAME = { line: '라인 시뮬레이션', sweep: '버퍼 1~50개 비교', invest: '투자안 평가', swap: '교체 전·후 시뮬레이션', lossSample: '예시 로그 만들기·손실 분석', lossAnalyze: '상태 로그 손실 분석', convertJob: '경광등 신호 변환', rawSample: '원본 예시 만들기', afterSample: '개선 후 예시 로그 분석' };
+const jobs = new Map(); // id → { kind, v, label, t0 }
+const $prog = document.createElement('div');
+$prog.className = 'progtoast no-print'; $prog.hidden = true;
+$prog.innerHTML = '<div class="pt-h"><strong class="pt-name"></strong><span class="pt-pct"></span></div><div class="pt-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="계산 진행률"><i></i></div><div class="pt-s"></div>';
+const $live = document.createElement('div'); $live.className = 'sr-only'; $live.setAttribute('role', 'status'); // 시작·끝만 읽어 준다(퍼센트마다 읽지 않게)
+document.body.append($prog, $live);
+let progTimer = null;
+function jobStart(id, kind) {
+  jobs.set(id, { kind, v: 0, label: '', t0: performance.now(), shown: false });
+  if (!progTimer) progTimer = setInterval(drawProg, 250);
+}
+function jobProgress(id, v, label) { const j = jobs.get(id); if (j) { j.v = v; if (label) j.label = label; j.seen = performance.now(); } }
+function jobEnd(id, ok) {
+  const j = jobs.get(id); jobs.delete(id);
+  if (j?.shown) $live.textContent = `${JOB_NAME[j.kind] || '계산'} ${ok ? '완료' : '실패'} · ${f1((performance.now() - j.t0) / 1000)} s`;
+  drawProg();
+}
+function drawProg() {
+  if (!jobs.size) { $prog.hidden = true; clearInterval(progTimer); progTimer = null; return; }
+  const now = performance.now();
+  const list = [...jobs.values()];
+  const j = list.reduce((a, x) => ((x.seen || 0) > (a.seen || 0) ? x : a), list[0]); // 지금 Worker가 돌리는 것 = 최근에 진행률을 보낸 것
+  const el = (now - j.t0) / 1000;
+  if (el < 0.4 && !j.shown) return;
+  if (!j.shown) { j.shown = true; $live.textContent = `${JOB_NAME[j.kind] || '계산'} 계산 중`; }
+  const eta = etaS(j.v, el);
+  const P = Math.round(j.v * 100);
+  $prog.hidden = false;
+  $prog.querySelector('.pt-name').textContent = `${JOB_NAME[j.kind] || '계산'} 계산 중`;
+  $prog.querySelector('.pt-pct').textContent = `${P} %`;
+  const bar = $prog.querySelector('.pt-bar'); bar.setAttribute('aria-valuenow', String(P)); bar.firstChild.style.width = `${P}%`;
+  const wait = list.length - 1;
+  $prog.querySelector('.pt-s').textContent = [j.label, `${f1(el)} s 지남`, eta !== null ? `약 ${Math.max(1, Math.round(eta))} s 남음` : '남은 시간 계산 중', wait ? `뒤에 ${wait}건 대기` : ''].filter(Boolean).join(' · ');
 }
 const simKey = () => JSON.stringify([state.steps, state.hours, state.sim.warmupHours, state.sim.reps]);
 const SIM_COLS = [['cv', 'CT 변동계수 CV [-]', 0.05], ['mttrMin', 'MTTR [min]', 5], ['plannedH', '계획 정지 [h/월·대]', 1], ['plannedPerMonth', '계획 정지 횟수 [회/월]', 1], ['idealCtMin', '이상 CT [min/개·대]', 0.1], ['buffer', '앞 버퍼 [개]', 1], ['batch', '배치 크기 [개]', 1]];
@@ -2044,6 +2090,10 @@ function enhance() {
   const dlg = document.getElementById('gloss');
   const gb = $main.querySelector('#glossBtn');
   if (gb && !gb.dataset.bound) { gb.dataset.bound = '1'; gb.addEventListener('click', () => { if (dlg.open) return; if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); }); }
+  const tb = $main.querySelector('#tourBtn');
+  if (tb && !tb.dataset.bound) { tb.dataset.bound = '1'; tb.addEventListener('click', () => tourOpen(0)); }
+  if (tour && state.capaView !== 'layout') tourClose(); // 안내 중 다른 화면으로 가면 안내를 닫는다
+  if (tour) requestAnimationFrame(tourPlace); // 다시 그려도 안내 위치를 맞춘다
   dlg.querySelector('#glossClose').onclick = () => (dlg.close ? dlg.close() : dlg.removeAttribute('open'));
   // 주소에 화면 이름(#loss 등): 링크 공유·뒤로 가기
   // 화면이 바뀌었으면(탭·다음 단계·바로 가기 버튼 어느 쪽이든) 기록에 쌓고, 같은 화면 안 변화·처음 열기·뒤로 가기는 바꾸기만
@@ -2068,6 +2118,72 @@ function fromHash() {
   if (STORY.some((x) => x[0] === v)) { state.capaView = v; return true; }
   return false;
 }
+// ---------- 처음 안내 3단계 ----------
+// 처음 연 사람만 자동으로 띄운다('봤음' 표시만 이 브라우저에 남김 · 서버로 보내지 않음). 위의 '처음 안내'로 다시 본다.
+// 화면을 어둡게 덮지 않고 고리만 그려, 안내 중에도 바로 눌러 볼 수 있다. 마지막 단계는 병목 설비를 직접 누르면 끝난다.
+const TOUR_KEY = 'lcs-tour-v1';
+const TOUR = [
+  { sel: '.concl', h: '지금 결론부터', d: '공장 · 라인 · 1순위 조치 · 설비 · 비가동 결론을 한 줄로 모았습니다. 칸을 누르면 그 내용을 다루는 화면으로 갑니다.' },
+  { sel: '.seg.story', h: '①→⑥ 순서로 따라가기', d: '① 공장 설비 교체 → ② 라인 CAPA → ③ 설비 동작 → ④ 손실 발굴 → ⑤ 비가동 → ⑥ 회의 자료. 앞에서 바꾼 값은 뒤 화면에 그대로 반영됩니다. 모르는 용어는 위의 \'용어 풀이\'.' },
+  { sel: '[data-tour="bn"]', alt: '[data-slot]', h: '가장 빠듯한 병목을 눌러 보세요', d: '빨간 설비는 셀마다 생산을 막는 병목이고, 고리가 그중 수요 대비 가장 빠듯한 설비입니다. 눌러서 교체 후보를 고르면 라인 CAPA와 병목 이동을 바로 다시 계산합니다.', last: true },
+];
+let tour = null; // { i, back } | null
+const seenTour = () => { try { return window.localStorage.getItem(TOUR_KEY) === '1'; } catch { return tourSeenMem; } };
+let tourSeenMem = false;
+function markTour() { tourSeenMem = true; try { window.localStorage.setItem(TOUR_KEY, '1'); } catch { /* 저장 못 해도 이번엔 다시 안 띄움 */ } }
+const $ring = document.createElement('div'); $ring.className = 'tourring no-print'; $ring.hidden = true;
+const $tc = document.createElement('div'); $tc.className = 'tourcard no-print'; $tc.hidden = true;
+$tc.setAttribute('role', 'dialog'); $tc.setAttribute('aria-modal', 'false'); $tc.setAttribute('aria-labelledby', 'tourH'); $tc.tabIndex = -1;
+document.body.append($ring, $tc);
+function tourTarget(st) { return $main.querySelector(st.sel) || (st.alt ? $main.querySelector(st.alt) : null); }
+function tourOpen(i) {
+  const back = tour?.back || document.activeElement;
+  if (state.capaView !== 'layout') { state.capaView = 'layout'; render(); window.scrollTo({ top: 0 }); } // 안내는 ① 화면 기준
+  tour = { i, back };
+  const st = TOUR[i];
+  $tc.innerHTML = `<div class="tc-top"><span class="tc-n">${i + 1} / ${TOUR.length}</span><button type="button" class="tc-x" data-t="close" aria-label="안내 닫기">×</button></div>
+    <h3 id="tourH">${esc(st.h)}</h3><p>${esc(st.d)}</p>
+    <div class="tc-dots" aria-hidden="true">${TOUR.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="tc-btns">${i ? '<button type="button" class="btn ghost" data-t="prev">← 이전</button>' : '<button type="button" class="btn ghost" data-t="close">건너뛰기</button>'}
+    <button type="button" class="btn" data-t="${st.last ? 'close' : 'next'}">${st.last ? '알겠어요, 직접 눌러 볼게요' : '다음 →'}</button></div>`;
+  $tc.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { const t = b.dataset.t; if (t === 'next') tourOpen(i + 1); else if (t === 'prev') tourOpen(i - 1); else tourClose(); }));
+  $tc.hidden = false; $ring.hidden = false;
+  const el = tourTarget(st);
+  el?.scrollIntoView({ block: NARROW() ? 'start' : 'center', inline: 'center' });
+  if (el && NARROW()) window.scrollBy(0, -60); // 휴대폰: 고리가 화면 위에 잘리지 않게
+  tourPlace();
+  $tc.focus({ preventScroll: true });
+}
+function tourClose() {
+  if (!tour) return;
+  const back = tour.back; tour = null; markTour();
+  $tc.hidden = true; $ring.hidden = true;
+  const to = back && (document.contains(back) ? back : back.id ? document.getElementById(back.id) : null); // 화면을 다시 그렸으면 같은 id 단추로
+  to?.focus({ preventScroll: true });
+}
+function tourPlace() {
+  if (!tour) return;
+  const el = tourTarget(TOUR[tour.i]);
+  if (!el) { $ring.hidden = true; return; }
+  const r = el.getBoundingClientRect(); const pad = 6;
+  $ring.hidden = false;
+  Object.assign($ring.style, { left: `${r.left + window.scrollX - pad}px`, top: `${r.top + window.scrollY - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
+  if (NARROW()) { $tc.classList.add('dock'); $tc.style.left = ''; $tc.style.top = ''; return; } // 휴대폰: 아래에 붙인다
+  $tc.classList.remove('dock');
+  const cw = Math.min(360, window.innerWidth - 24); const ch = $tc.offsetHeight || 200;
+  const below = r.bottom + pad + 12 + ch < window.innerHeight;
+  const top = below ? r.bottom + pad + 12 : Math.max(12, r.top - pad - 12 - ch);
+  const left = Math.min(Math.max(12, r.left), window.innerWidth - cw - 12);
+  Object.assign($tc.style, { left: `${left + window.scrollX}px`, top: `${top + window.scrollY}px`, width: `${cw}px` });
+}
+document.addEventListener('keydown', (e) => { if (tour && e.key === 'Escape' && !document.querySelector('dialog[open]')) { e.preventDefault(); tourClose(); } });
+document.addEventListener('scroll', () => { if (tour) tourPlace(); }, { passive: true, capture: true }); // 차트 카드 안 옆으로 밀기 포함
+// 마지막 단계: 병목 설비를 직접 누르면(마우스·Enter) 안내를 끝낸다
+const tourHit = (e) => { if (tour && TOUR[tour.i].last && e.target.closest?.('[data-slot]')) { tour.back = null; tourClose(); } };
+document.addEventListener('click', tourHit, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') tourHit(e); }, true);
+
 fromHash();
 window.addEventListener('popstate', () => { if (fromHash()) { fromPop = true; render(); window.scrollTo({ top: 0 }); } }); // 뒤로·앞으로 가기
 render();
+if (state.capaView === 'layout' && !seenTour()) setTimeout(() => { if (!tour && !seenTour()) tourOpen(0); }, 600); // 처음 온 사람만

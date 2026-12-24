@@ -8,6 +8,7 @@
 //  - 손실 담당 지도: 손실마다 담당 조직을 붙여 h/월로 합친다.
 // 시간: 로그 시각은 초 단위, 집계는 h·min, 월 환산 = 로그 값 × (월 가동 시간 ÷ 로그 시간).
 import { rng } from './rng.js';
+import { progress } from './progress.js';
 
 export const STATES = ['RUN', 'STOP', 'IDLE'];
 export const LIGHTS = ['G', 'Y', 'R', 'O'];
@@ -487,6 +488,7 @@ export function generateLog({ machines, line = [], operators, days = 7, seed = 7
   const ev = (t, m, e, op) => { if (t <= T) rows.push({ t, line: `${fmtTime(startMs, t)},${m.eq},,,,,,${e},${op}` }); };
   const opOf = (m, t) => operators[m.team][defaultShift(t) === '주간' ? 0 : 1];
   for (let t = 0; t < T; t++) {
+    if (t % 3600 === 0) progress(t / T); // 1시간마다 진행률
     for (const m of M) {
       // 정지 시작(앞 정지가 끝난 바로 그 초에는 새 정지를 시작하지 않는다 → 정지가 붙어 한 구간으로 합쳐지지 않게)
       if (m.stopEnd < t) {
@@ -581,21 +583,27 @@ export function minuteBands(iv, endT, thresholdS, offsetS = 0) {
 
 // 화면용 한 번에 분석(Worker에서 돌린다). 결과는 구조화 복제 가능한 값만 담는다.
 export function analyzeLoss({ csv, timerCsv = '', line = [], procAlarms = [], thresholdS = null, monthHours = 600, ownerOf, timerNames = {} }) {
+  progress(0, '로그 읽기');
   const p = parseStateLog(csv);
   if (!p.rows.length) return { errors: p.errors.length ? p.errors : ['읽을 수 있는 로그 행이 없습니다.'] };
+  progress(0.15, '상태 구간·대기 원인 만들기');
   const endT = p.rows[p.rows.length - 1].t;
   if (!(endT > 0)) return { errors: ['로그 기간이 0입니다.'] };
   const byEq = inferIdle(toIntervals(p.rows, endT), line);
   if (!byEq.size) return { errors: [...p.errors.slice(0, 20), '상태(state) 행으로 만든 구간이 없습니다. 설비마다 상태 행이 두 개 이상(서로 다른 시각) 있어야 합니다.'] };
   const offsetS = Math.round(((p.base / 1000) % 86400 + 86400) % 86400); // 로그 시작 시각(하루 중 초)
   const shiftOf = (t) => defaultShift(t + offsetS);
+  progress(0.35, '짧은 정지·고장 나누기');
   const st = analyzeStates(byEq, { thresholdS, procAlarms, offsetS });
+  progress(0.55, '순간 병목 찾기');
   const th = st.threshold.thresholdS;
   // 순간 병목은 설정된 라인 설비가 모두 로그에 있을 때만 구한다(가운데 설비가 빠지면 이웃 관계가 깨짐)
   const lineEqs = line.map((x) => x.eq);
   const ab = lineEqs.length >= 2 && lineEqs.every((e) => byEq.has(e)) ? activeBottleneck(byEq, lineEqs, 0, endT) : null;
   const mainBn = ab ? [...ab.shares].sort((a, b) => b.total - a.total)[0].eq : null;
+  progress(0.7, '고장 수리 시간 나누기');
   const mt = mttrBreakdown(p.rows, byEq, { thresholdS: th, shiftOf });
+  progress(0.85, '담당 조직 붙이기');
   // 순간 병목을 못 구하면(라인 설비가 1대뿐 등) 비병목을 정할 수 없으므로 대기를 빼지 않는다
   const om = ownerMap(st, mt, ownerOf, { idleSkip: ab ? lineEqs.filter((e) => e !== mainBn) : [] });
   const tl = timerCsv ? parseTimerLog(timerCsv) : { rows: [], errors: [] };
