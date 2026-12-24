@@ -32,7 +32,7 @@ export function hbars(rows, { unit = '', max = null, labelW = 150, width = 760, 
 }
 
 // 전·후 비교 막대(같은 행에 두 줄): rows = [{ label, a, b, hi? }], ref = 기준선(예: 수요)
-export function beforeAfter(rows, { unit = '', ref = null, labelW = 130, width = 760, lowerIsBetter = false } = {}) {
+export function beforeAfter(rows, { unit = '', ref = null, labelW = 130, width = 760, lowerIsBetter = false, aText = '전', bText = '후', title = '' } = {}) {
   const M = Math.max(1e-9, ...rows.flatMap((r) => [r.a, r.b]), ref?.v ?? 0) * 1.05;
   const plotW = width - labelW - 110;
   const rowH = 40;
@@ -41,14 +41,14 @@ export function beforeAfter(rows, { unit = '', ref = null, labelW = 130, width =
   rows.forEach((r, i) => {
     const y = 6 + i * rowH;
     p.push(`<text x="${labelW - 8}" y="${y + 18}" text-anchor="end" dominant-baseline="middle" font-size="12" font-weight="${r.hi ? 700 : 400}" fill="${r.hi ? '#b91c1c' : '#0f172a'}">${esc(r.label)}</text>`);
-    p.push(`<rect x="${labelW}" y="${y + 3}" width="${(r.a / M) * plotW}" height="13" fill="#94a3b8" rx="2"/><text x="${labelW + (r.a / M) * plotW + 5}" y="${y + 10}" dominant-baseline="middle" font-size="11" fill="#475569">전 ${n1(r.a)}</text>`);
-    p.push(`<rect x="${labelW}" y="${y + 19}" width="${(r.b / M) * plotW}" height="13" fill="${(lowerIsBetter ? r.b <= r.a : r.b >= r.a) ? '#1d4ed8' : '#c2410c'}" rx="2"/><text x="${labelW + (r.b / M) * plotW + 5}" y="${y + 26}" dominant-baseline="middle" font-size="11" font-weight="700" fill="#1e3a8a">후 ${n1(r.b)}</text>`);
+    p.push(`<rect x="${labelW}" y="${y + 3}" width="${(r.a / M) * plotW}" height="13" fill="#94a3b8" rx="2"/><text x="${labelW + (r.a / M) * plotW + 5}" y="${y + 10}" dominant-baseline="middle" font-size="11" fill="#475569">${esc(aText)} ${n1(r.a)}</text>`);
+    p.push(`<rect x="${labelW}" y="${y + 19}" width="${(r.b / M) * plotW}" height="13" fill="${(lowerIsBetter ? r.b <= r.a : r.b >= r.a) ? '#1d4ed8' : '#c2410c'}" rx="2"/><text x="${labelW + (r.b / M) * plotW + 5}" y="${y + 26}" dominant-baseline="middle" font-size="11" font-weight="700" fill="#1e3a8a">${esc(bText)} ${n1(r.b)}</text>`);
   });
   if (ref) {
     const x = labelW + (ref.v / M) * plotW;
     p.push(`<line x1="${x}" y1="2" x2="${x}" y2="${H - 16}" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3"/><text x="${x}" y="${H - 4}" text-anchor="middle" font-size="11" fill="#dc2626">${esc(ref.label)}</text>`);
   }
-  return `<svg viewBox="0 0 ${width} ${H}" width="100%" role="img" aria-label="교체 전·후 ${esc(unit)}">${p.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${H}" width="100%" role="img" aria-label="${esc(title || `교체 전·후 ${unit}`)}">${p.join('')}</svg>`;
 }
 
 // 정지 시간 분포(로그 눈금) + 기준선
