@@ -134,3 +134,12 @@ test('혼류 시뮬레이션: 1회 생산 단위는 월 전환 횟수에 맞고,
   assert.equal(mixSimModels(ST, MIX_DEFAULT(), HOURS), null);
   assert.throws(() => simulateLine(ST, { hours: 100, warmupHours: 0, reps: 2, models: { rel: [[1]], lots: [0], lot: 1 } }), /CT 배수/);
 });
+
+test('혼류 시뮬레이션: 5 % 단위가 아닌 비율(99 %/1 %)도 한 바퀴 투입 비율이 정확하다', () => {
+  const mx = { on: true, models: [{ name: '모델 A', share: 99, f: {} }, { name: '모델 B', share: 1, f: { [NAMES[0]]: 10 } }], setupMin: {}, changes: 0 };
+  const M = mixSimModels(ST, mx, HOURS);
+  assert.equal(M.lots.length, 100);
+  assert.equal(M.lots.filter((k) => k === 1).length, 1);
+  const m2 = mixSimModels(ST, { ...mx, models: [{ name: 'A', share: 33.3, f: {} }, { name: 'B', share: 66.7, f: {} }] }, HOURS);
+  assert.equal(m2.lots.filter((k) => k === 0).length / m2.lots.length, 0.333);
+});

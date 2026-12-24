@@ -702,7 +702,8 @@ function mixSimHtml(mx, D) {
     <h3 class="sub">모델별 평균 WIP [개]</h3>
     <div class="scroll">${hbars(B.map((x, k) => ({ label: x.name, segs: [{ v: x.avgWip, color: MIX_COL[k], name: 'WIP' }] })), { unit: '개', labelW: 100, title: '모델별 평균 WIP' })}</div>
     <h3 class="sub">모델별 리드타임 평균·P90 [min] (투입 → 완성)</h3>
-    <div class="scroll">${beforeAfter(B.map((x) => ({ label: x.name, a: x.avgLeadH * 60, b: x.p90LeadH * 60 })), { unit: 'min', aText: '평균', bText: 'P90', labelW: 100, lowerIsBetter: true, title: '모델별 리드타임 평균과 P90 [min]' })}</div>
+    ${(() => { const ok = B.filter((x) => Number.isFinite(x.avgLeadH) && Number.isFinite(x.p90LeadH)); const none = B.filter((x) => !ok.includes(x)); // 완성이 없는 모델은 리드타임을 낼 수 없음
+      return `${ok.length ? `<div class="scroll">${beforeAfter(ok.map((x) => ({ label: x.name, a: x.avgLeadH * 60, b: x.p90LeadH * 60 })), { unit: 'min', aText: '평균', bText: 'P90', labelW: 100, lowerIsBetter: true, title: '모델별 리드타임 평균과 P90 [min]' })}</div>` : ''}${none.length ? `<p class="muted" style="margin:0">${none.map((x) => esc(x.name)).join(' · ')}: 측정 시간 동안 완성 없음(비율 0 % 등) · 리드타임 계산 불가</p>` : ''}`; })()}
     <p class="muted" style="margin:0">${esc(how)} · 모델 전환 정지는 계획 정지로 들어감 · 같은 난수열(공통 난수) · 반복 ${int(state.sim.reps)}회 평균 · WIP 합 ${f1(B.reduce((a, x) => a + x.avgWip, 0))} 개 = 전체 평균 WIP ${f1(sr.avgWip)} 개</p>`;
 }
 function mixSection() {
