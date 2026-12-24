@@ -29,7 +29,7 @@ export function progress(frac, label) {
 export function part(a, b, fn, label = '') {
   if (!report) return fn();
   const [lo, hi, pl] = spans[spans.length - 1];
-  spans.push([lo + (hi - lo) * a, lo + (hi - lo) * b, label || pl]);
+  spans.push([lo + (hi - lo) * a, lo + (hi - lo) * b, label && pl ? `${pl} › ${label}` : label || pl]); // 겹친 구간은 바깥 › 안쪽 이름
   try {
     progress(0);
     const r = fn();

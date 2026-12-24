@@ -4,8 +4,9 @@ import { evaluateOptions } from './invest.js';
 import { simCompare } from './layout.js';
 import { lossSample, lossAnalyze, convertJob, rawSample, afterSample } from './lossjobs.js';
 import { setProgress } from './progress.js';
+import { physSensitivity } from './sensitivity.js';
 
-const JOBS = { line: simulateLine, sweep: bufferSweep, invest: evaluateOptions, swap: simCompare, lossSample, lossAnalyze, convertJob, rawSample, afterSample };
+const JOBS = { line: simulateLine, sweep: bufferSweep, invest: evaluateOptions, swap: simCompare, lossSample, lossAnalyze, convertJob, rawSample, afterSample, sens: physSensitivity };
 
 self.onmessage = (e) => {
   const { id, kind, args } = e.data;
