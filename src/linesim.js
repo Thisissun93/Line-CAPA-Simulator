@@ -360,7 +360,14 @@ export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed
     staticBottleneck: staticRes.bottleneck,
     gapPct: staticRes.capacity > 0 ? (th.mean / staticRes.capacity - 1) * 100 : null,
     trace: runs[0].trace,
-    ...(models ? { byModel: models.rel.map((_, k) => ({ throughput: meanCi(runs.map((r) => r.byModel[k].throughput)), avgWip: avg((r) => r.byModel[k].avgWip), avgLeadH: avg((r) => r.byModel[k].avgLeadMin) / 60, p90LeadH: avg((r) => r.byModel[k].p90LeadMin) / 60 })) } : {}),
+    ...(models ? { byModel: models.rel.map((_, k) => {
+      // 리드타임은 완성이 있는 회차만(평균은 완성 수로 가중) · 모든 회차에 완성이 없을 때만 NaN
+      const has = runs.filter((r) => r.byModel[k].throughput > 0);
+      const nDone = has.reduce((a, r) => a + r.byModel[k].throughput, 0);
+      return { throughput: meanCi(runs.map((r) => r.byModel[k].throughput)), avgWip: avg((r) => r.byModel[k].avgWip),
+        avgLeadH: nDone ? has.reduce((a, r) => a + r.byModel[k].avgLeadMin * r.byModel[k].throughput, 0) / nDone / 60 : NaN,
+        p90LeadH: has.length ? has.reduce((a, r) => a + r.byModel[k].p90LeadMin, 0) / has.length / 60 : NaN };
+    }) } : {}),
   };
 }
 

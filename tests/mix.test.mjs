@@ -143,3 +143,12 @@ test('혼류 시뮬레이션: 5 % 단위가 아닌 비율(99 %/1 %)도 한 바�
   const m2 = mixSimModels(ST, { ...mx, models: [{ name: 'A', share: 33.3, f: {} }, { name: 'B', share: 66.7, f: {} }] }, HOURS);
   assert.equal(m2.lots.filter((k) => k === 0).length / m2.lots.length, 0.333);
 });
+
+test('혼류 시뮬레이션: 일부 회차에만 완성이 있어도 리드타임은 그 회차들로 낸다', () => {
+  const st = [{ name: 'S', ctMin: 1.2, machines: 1, availability: 1, reworkRate: 0, cv: 1, mttrMin: 30, buffer: 10, batch: 1, plannedH: 0, plannedPerMonth: 0, idealCtMin: 1.2 }];
+  const M = { rel: [[1], [1]], lots: [...Array(99).fill(0), 1], lot: 1 };
+  const r = simulateLine(st, { hours: 1, warmupHours: 0, reps: 5, seed: 101, models: M });
+  const counts = [0, 1, 2, 3, 4].map((k) => simulateOnce(st.map((x) => ({ ...x })), { hours: 1, warmupHours: 0, seed: 101 + k * 7919, models: M }).byModel[1].throughput);
+  if (counts.some((c) => c > 0)) { assert.ok(Number.isFinite(r.byModel[1].avgLeadH)); assert.ok(Number.isFinite(r.byModel[1].p90LeadH)); }
+  else assert.ok(Number.isNaN(r.byModel[1].avgLeadH));
+});
