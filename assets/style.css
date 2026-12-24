@@ -203,3 +203,27 @@ dialog#gloss::backdrop { background: rgba(15,23,42,.45); }
   .effrow { grid-template-columns: 1fr; }
 }
 @media print { .toc, .totop, .swipehint, #glossBtn { display: none !important; } }
+/* 계산 진행률 알림 */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.progtoast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 30; width: min(440px, calc(100vw - 24px)); padding: 10px 14px 12px; background: #0f172a; color: #f8fafc; border-radius: 12px; box-shadow: 0 8px 24px rgba(15,23,42,.35); font-size: 13px; }
+.progtoast .pt-h { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.progtoast .pt-pct { font-variant-numeric: tabular-nums; font-weight: 700; }
+.progtoast .pt-bar { height: 8px; border-radius: 4px; background: #334155; overflow: hidden; }
+.progtoast .pt-bar i { display: block; height: 100%; width: 0; background: #60a5fa; transition: width .25s linear; }
+.progtoast .pt-s { margin-top: 6px; color: #cbd5e1; font-size: 12px; }
+/* 처음 안내 */
+.tourring { position: absolute; z-index: 40; pointer-events: none; border: 3px solid #f59e0b; border-radius: 12px; box-shadow: 0 0 0 4px rgba(245,158,11,.25); transition: all .2s ease; }
+.tourcard { position: absolute; z-index: 41; background: #fff; color: #0f172a; border: 1px solid #f59e0b; border-radius: 12px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(15,23,42,.25); font-size: 14px; }
+.tourcard:focus { outline: none; }
+.tourcard:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+.tourcard h3 { margin: 4px 0 6px; font-size: 16px; }
+.tourcard p { margin: 0 0 10px; line-height: 1.55; color: #334155; }
+.tourcard .tc-top { display: flex; justify-content: space-between; align-items: center; }
+.tourcard .tc-n { font-size: 12px; font-weight: 700; color: #b45309; }
+.tourcard .tc-x { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: #475569; min-width: 44px; min-height: 44px; margin: -10px -12px -10px 0; }
+.tourcard .tc-dots { display: flex; gap: 6px; margin-bottom: 10px; }
+.tourcard .tc-dots i { width: 8px; height: 8px; border-radius: 50%; background: #e2e8f0; }
+.tourcard .tc-dots i.on { background: #f59e0b; }
+.tourcard .tc-btns { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.tourcard.dock { position: fixed; left: 8px !important; right: 8px; bottom: 8px; top: auto !important; width: auto !important; }
+@media print { #tourBtn { display: none !important; } }

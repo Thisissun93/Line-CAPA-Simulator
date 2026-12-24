@@ -8,6 +8,7 @@
 //  - 계획 정지(PM·모델 교체 등): 설비마다 월 계획 정지 시간[h/월·대]을 횟수[회/월]로 나눠 정해진 간격으로 멈춘다(설비끼리 엇갈리게).
 //    가동률은 계획 정지 + 고장을 모두 포함한 값이고, 고장 몫 가동률 = 가동률 ÷ (1 − 계획 정지 ÷ 월 가동 시간)으로 MTBF를 정한다.
 //  - 첫 단계는 자재가 끊기지 않는다고 본다(라인이 낼 수 있는 최대 처리량을 본다).
+import { progress, part } from './progress.js';
 import { rng } from './rng.js';
 import { validateStep, lineCapacity } from './capa.js';
 
@@ -247,9 +248,11 @@ export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEve
   for (const m of machines) m.pmAt = -1;
   for (const m of machines) tryStart(m);
   if (traceEvery > 0) nextTrace = warm;
+  let evN = 0;
   while (heap.size) {
     const ev = heap.pop();
     if (ev.t > end) break;
+    if ((++evN & 8191) === 0) progress(ev.t / end); // 진행률(알릴 곳이 없으면 아무것도 안 함)
     if (traceEvery > 0) {
       while (nextTrace <= ev.t && nextTrace <= end) { trace.push({ h: (nextTrace - warm) / 60, wip, q: queue.map((q, i) => q.length + reworkQ[i].length) }); nextTrace += traceEvery * 60; }
     }
@@ -321,7 +324,7 @@ export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed
   const errs = validateSim(steps, { hours, warmupHours, reps });
   if (errs.length) throw new Error(errs.join(' '));
   const runs = [];
-  for (let k = 0; k < reps; k++) runs.push(simulateOnce(steps, { hours, warmupHours, seed: seed + k * 7919, traceEvery: k === 0 ? traceEvery : 0 }));
+  for (let k = 0; k < reps; k++) runs.push(part(k / reps, (k + 1) / reps, () => simulateOnce(steps, { hours, warmupHours, seed: seed + k * 7919, traceEvery: k === 0 ? traceEvery : 0 })));
   const avg = (f) => runs.reduce((a, r) => a + f(r), 0) / reps;
   const stepStats = steps.map((s, i) => ({
     name: s.name,
@@ -348,11 +351,11 @@ export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed
 
 // 버퍼 크기별 처리량·WIP·리드타임. 배치 단계 앞 버퍼는 배치 크기보다 작아지지 않게 둔다.
 export function bufferSweep(rawSteps, sizes, opts) {
-  return sizes.map((b) => {
+  return sizes.map((b, si) => part(si / sizes.length, (si + 1) / sizes.length, () => {
     const steps = rawSteps.map((s, i) => { const x = withSimDefaults(s); return i === 0 ? x : { ...x, buffer: Math.max(b, x.batch) }; });
     const r = simulateLine(steps, opts);
     return { buffer: b, throughput: r.throughput, avgWip: r.avgWip, avgLeadH: r.avgLeadH, bottleneck: r.bottleneck };
-  });
+  }, `버퍼 ${b}개 (${si + 1}/${sizes.length})`));
 }
 
 // 손실 폭포(한 단계, 설비 전체): 계획 시간에서 손실을 빼 양품 생산 시간까지. 단위 h/월.

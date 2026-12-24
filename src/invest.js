@@ -5,6 +5,7 @@
 // 회수 기간[월]        = 투자비[백만원] × 1,000,000 ÷ 월 이익 증가[원/월]
 //
 // 기준과 개선안은 같은 난수열(같은 seed)로 돌려 비교한다(공통 난수). 회차별 차이로 95% 신뢰구간을 낸다.
+import { part } from './progress.js';
 import { lineCapacity } from './capa.js';
 import { simulateLine, withSimDefaults, meanCi, unplannedAvailability } from './linesim.js';
 
@@ -95,11 +96,12 @@ export function evaluateOptions(rawSteps, options, { hours, demand, marginWon, r
   const errs = options.flatMap((o) => validateOption(o, names));
   if (errs.length) throw new Error(errs.join(' '));
   const simOpts = { hours, warmupHours, reps, seed };
-  const base = simulateLine(rawSteps, simOpts);
+  const nJ = options.length + 1;
+  const base = part(0, 1 / nJ, () => simulateLine(rawSteps, simOpts), `기준안 (1/${nJ})`);
   const baseStatic = lineCapacity(rawSteps.map(withSimDefaults), hours, demand).capacity;
-  const rows = options.map((o) => {
+  const rows = options.map((o, oi) => {
     const steps = applyOption(rawSteps, o, hours);
-    const sim = simulateLine(steps, simOpts);
+    const sim = part((oi + 1) / nJ, (oi + 2) / nJ, () => simulateLine(steps, simOpts), `투자안 ${oi + 1} (${oi + 2}/${nJ})`);
     const stat = lineCapacity(steps, hours, demand).capacity;
     const diff = meanCi(sim.runs.map((v, k) => v - base.runs[k]));
     const sellGain = sellable(sim.throughput.mean, demand) - sellable(base.throughput.mean, demand);
