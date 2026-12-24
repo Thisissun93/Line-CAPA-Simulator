@@ -11,7 +11,7 @@ const SAMPLE = '예시 로그 7일(합성)';
 const steps = (sel = DEFAULT_SELECTION) => Object.fromEntries(CELLS.map((c) => [c.id, cellSteps(c, SLOTS, MODELS, sel)]));
 const ctx = { cells: CELLS, slots: SLOTS, models: MODELS, defaultSteps: steps(), equipIds: ['AOI-A', 'AOI-B', 'PRT-1'], ownerKeys: Object.keys(LOSS_BUCKETS), owners: OWNERS, sampleLossName: SAMPLE };
 const base = () => ({
-  hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellMix: Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
+  hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellMix: Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])), cellPlan: Object.fromEntries(CELLS.map((c) => [c.id, null])), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
   selection: { ...DEFAULT_SELECTION }, budgetM: 800, sim: { warmupHours: 72, reps: 5, marginWon: 2000, sensPct: 20 }, invOpts: null, pfOnlyFit: false,
   dt: { csv: SAMPLE_DT, name: '작업 지침', autoRemainPct: 20, lossWonPerHour: 1500000, kitInvestM: 80, lineStep: '① 솔더 인쇄' }, dtApplied: {}, logAvail: {}, logAvailAuto: false,
   loss: { name: SAMPLE, thresholdS: null, ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])), csv: '', timerCsv: '', timerCustom: false },
@@ -126,4 +126,21 @@ test('혼류 숫자 칸에 문자열이 오면 거부(조용히 기본값으로 
   const r = rows.find((x) => x.id === 'L3');
   assert.notEqual(r.capA, r.capB);
   assert.notEqual(r.bnA, r.bnB);
+});
+
+test('월별 수요 계획도 왕복하고, 형식·비율이 틀리면 거부', () => {
+  const d = base();
+  d.cellPlan.L3 = { start: '2027-01', months: [90000, 95000, 100000].map((v) => ({ demand: v, shares: null })), leadWeeks: 16, installWeeks: 4 };
+  assert.deepEqual(parseScenario(file(d), ctx).data.cellPlan, d.cellPlan);
+  const bad = base(); bad.cellPlan.L3 = { start: '2027-1', months: [{ demand: 1, shares: null }], leadWeeks: 1, installWeeks: 1 };
+  assert.throws(() => parseScenario(file(bad), ctx), /수요 계획/);
+  const mixd = base(); mixd.cellMix.L3 = sampleMix(mixd.cellSteps.L3.map((x) => x.name));
+  mixd.cellPlan.L3 = { start: '2027-01', months: [[60, 30, 10], [50, 40, 10], [40, 40, 10]].map((sh) => ({ demand: 80000, shares: sh })), leadWeeks: 16, installWeeks: 4 };
+  assert.throws(() => parseScenario(file(mixd), ctx), /100 %/);
+});
+
+test('혼류를 꺼 둔 시나리오도 달별 비율을 그대로 왕복한다', () => {
+  const d = base(); d.cellMix.L3 = { ...sampleMix(d.cellSteps.L3.map((x) => x.name)), on: false };
+  d.cellPlan.L3 = { start: '2027-01', months: [[60, 30, 10], [50, 40, 10], [40, 50, 10]].map((sh) => ({ demand: 80000, shares: sh })), leadWeeks: 16, installWeeks: 4 };
+  assert.deepEqual(parseScenario(file(d), ctx).data.cellPlan.L3, d.cellPlan.L3);
 });

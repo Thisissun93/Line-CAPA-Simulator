@@ -162,7 +162,7 @@ details.more[open] > summary { margin-bottom: 6px; }
 .dd { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #f1f5f9; color: #334155; }
 .dd.bad { background: #dc2626; color: #fff; } .dd.warn { background: #fef3c7; color: #92400e; } .dd.ok { background: #dcfce7; color: #166534; }
 .stepper { display: flex; flex-wrap: wrap; gap: 0; }
-.stepper span { position: relative; padding: 5px 14px 5px 18px; font-size: 12px; background: #e2e8f0; color: #64748b; clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%); margin-right: -4px; }
+.stepper span { position: relative; padding: 5px 14px 5px 18px; font-size: 12px; background: #e2e8f0; color: #475569; clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%); margin-right: -4px; }
 .stepper span:first-child { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%); padding-left: 10px; }
 .stepper span.done { background: #93c5fd; color: #1e3a8a; }
 .stepper span.cur { background: #1d4ed8; color: #fff; font-weight: 700; }
