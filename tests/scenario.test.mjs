@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeScenario, parseScenario, cleanScenarioData, compareScenarios, SCENARIO_MAX_BYTES } from '../src/scenario.js';
+import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_DT } from '../src/presets.js';
+import { cellSteps } from '../src/layout.js';
+import { lineCapacity } from '../src/capa.js';
+import { LOSS_BUCKETS, OWNERS } from '../src/statelog.js';
+
+const SAMPLE = '예시 로그 7일(합성)';
+const steps = (sel = DEFAULT_SELECTION) => Object.fromEntries(CELLS.map((c) => [c.id, cellSteps(c, SLOTS, MODELS, sel)]));
+const ctx = { cells: CELLS, slots: SLOTS, models: MODELS, defaultSteps: steps(), equipIds: ['AOI-A', 'AOI-B', 'PRT-1'], ownerKeys: Object.keys(LOSS_BUCKETS), owners: OWNERS, sampleLossName: SAMPLE };
+const base = () => ({
+  hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
+  selection: { ...DEFAULT_SELECTION }, budgetM: 800, sim: { warmupHours: 72, reps: 5, marginWon: 2000, sensPct: 20 }, invOpts: null, pfOnlyFit: false,
+  dt: { csv: SAMPLE_DT, name: '작업 지침', autoRemainPct: 20, lossWonPerHour: 1500000, kitInvestM: 80, lineStep: '① 솔더 인쇄' }, dtApplied: {}, logAvail: {}, logAvailAuto: false,
+  loss: { name: SAMPLE, thresholdS: null, ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])), csv: '', timerCsv: '' },
+  seqEdits: {}, equipSel: 'AOI-A', seqPipeline: false,
+});
+const file = (d, extra = {}) => JSON.stringify({ app: 'line-capa-simulator', kind: 'scenario', version: 1, name: 'A안', savedAt: '2026-12-25T01:00:00Z', data: d, ...extra });
+
+test('저장 → 불러오기 왕복: 입력값이 그대로 돌아온다', () => {
+  const d = base();
+  d.selection.AOI = 'AOI-B'; d.cellSteps = steps(d.selection); d.cellDemand.L3 = 90000;
+  d.invOpts = [{ type: 'machine', step: '③ AOI 검사', amount: 1, costM: 300 }];
+  d.seqEdits = { 'AOI-A': { S1: { afterS: 1.2, note: '메모' } } };
+  d.dtApplied = { '① 솔더 인쇄': { base: 0.88, gain: 0.01, result: 0.89, basePlan: { h: 0, n: 0 }, resultPlan: { h: 0, n: 0 } } };
+  d.logAvail = { AOI: { base: 0.92, result: 0.9 } }; d.logAvailAuto = true;
+  const p = parseScenario(makeScenario(d, { name: 'B안' }), ctx);
+  assert.deepEqual(p.data, d);
+  assert.equal(p.name, 'B안');
+  assert.deepEqual(p.warnings, []);
+});
+
+test('다른 파일·버전·깨진 JSON·너무 큰 파일은 거부', () => {
+  assert.throws(() => parseScenario('{', ctx), /JSON/);
+  assert.throws(() => parseScenario(file(base(), { app: 'x' }), ctx), /시나리오 파일이 아닙니다/);
+  assert.throws(() => parseScenario(file(base(), { version: 2 }), ctx), /버전/);
+  assert.throws(() => parseScenario(' '.repeat(SCENARIO_MAX_BYTES + 1) + '{}', ctx), /너무 큽니다/);
+  assert.throws(() => parseScenario('', ctx), /빈 파일/);
+});
+
+test('값 검사: 가동률 범위·단계 이름·설비·투자안·직접 로그 본문', () => {
+  const bad = (f, re) => { const d = base(); f(d); assert.throws(() => parseScenario(file(d), ctx), re); };
+  bad((d) => { d.cellSteps.L3[0].availability = 1.5; }, /가동률/);
+  bad((d) => { d.cellSteps.L3[0].name = '다른 이름'; }, /단계 이름/);
+  bad((d) => { d.cellSteps.L3.pop(); }, /단계 수/);
+  bad((d) => { d.cellSteps.L3[1].ctMin = '1'; }, /숫자가 아닙니다/);
+  bad((d) => { d.selection.AOI = 'PRT-1'; }, /찾을 수 없습니다/);
+  bad((d) => { d.invOpts = [{ type: 'machine', step: '없는 단계', amount: 1, costM: 1 }]; }, /개선안/);
+  bad((d) => { d.loss.name = '내 로그'; d.loss.csv = ''; }, /로그 본문/);
+  bad((d) => { d.sim.reps = 100; }, /시뮬레이션 설정/);
+  bad((d) => { d.hours = 0; }, /월 가동 시간/);
+});
+
+test('__proto__ 같은 칸은 무시하고 프로토타입을 오염시키지 않는다 · 모르는 칸은 알림', () => {
+  const t = file(base()).replace('"seqEdits":{}', '"seqEdits":{"__proto__":{"polluted":1},"AOI-A":{"__proto__":{"x":1},"S1":{"afterS":2}}}').replace('"dtApplied":{}', '"dtApplied":{"__proto__":{"base":0.5}}').replace('"hours":', '"extraKey":1,"hours":');
+  const p = parseScenario(t, ctx);
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.getPrototypeOf(p.data.seqEdits), Object.prototype);
+  assert.deepEqual(Object.keys(p.data.seqEdits), ['AOI-A']);
+  assert.deepEqual(p.data.seqEdits['AOI-A'], { S1: { afterS: 2 } });
+  assert.deepEqual(p.data.dtApplied, {});
+  assert.ok(p.warnings.some((w) => w.includes('extraKey')));
+});
+
+test('정리한 결과는 원본과 참조를 공유하지 않는다', () => {
+  const d = base();
+  const r = cleanScenarioData(d, ctx);
+  r.data.cellSteps.L3[0].ctMin = 999; r.data.selection.AOI = 'x';
+  assert.notEqual(d.cellSteps.L3[0].ctMin, 999); assert.equal(d.selection.AOI, 'AOI-A');
+});
+
+test('compareScenarios: 셀별 값은 lineCapacity와 같고, 설비를 바꾸면 그 셀만 달라진다', () => {
+  const a = base(); const b = base();
+  b.selection.AOI = 'AOI-B'; b.cellSteps = steps(b.selection);
+  const rows = compareScenarios(a, b, CELLS);
+  for (const r of rows) {
+    const la = lineCapacity(a.cellSteps[r.id], a.hours, a.cellDemand[r.id]);
+    assert.equal(r.capA, la.capacity); assert.equal(r.bnA, la.bottleneck);
+  }
+  assert.ok(rows.find((r) => r.id === 'L3').capB > rows.find((r) => r.id === 'L3').capA);
+  for (const id of ['L1', 'L2']) { const r = rows.find((x) => x.id === id); assert.equal(r.capA, r.capB); }
+});

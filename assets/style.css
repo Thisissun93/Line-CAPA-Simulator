@@ -232,3 +232,9 @@ dialog#gloss::backdrop { background: rgba(15,23,42,.45); }
 .verdict.ok { background: #f0fdf4; border: 1px solid #86efac; color: #14532d; }
 .verdict.warn { background: #fff7ed; border: 1px solid #fdba74; color: #7c2d12; }
 .flipl { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+/* 시나리오 저장·불러오기 알림 */
+.scenmsg { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 10px 14px; border-radius: 10px; margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
+.scenmsg.ok { background: #eff6ff; border: 1px solid #93c5fd; color: #1e3a8a; }
+.scenmsg.bad { background: #fef2f2; border: 1px solid #fca5a5; color: #7f1d1d; }
+.scenmsg .controls { display: flex; gap: 6px; flex-shrink: 0; }
+@media (max-width: 760px) { .scenmsg { flex-direction: column; } }
