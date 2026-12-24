@@ -177,9 +177,9 @@ export function compareSwap({ cell, slots, models, before, after, hours, overrid
 }
 
 // 교체 전·후 동적 시뮬레이션(같은 seed = 공통 난수로 짝지어 차이의 신뢰구간을 낸다)
-export function simCompare(stepsA, stepsB, { hours, warmupHours = 72, reps = 5, seed = 101 }) {
-  const a = part(0, 0.5, () => simulateLine(stepsA, { hours, warmupHours, reps, seed }), '교체 전');
-  const b = part(0.5, 1, () => simulateLine(stepsB, { hours, warmupHours, reps, seed }), '교체 후');
+export function simCompare(stepsA, stepsB, { hours, warmupHours = 72, reps = 5, seed = 101, models = null }) {
+  const a = part(0, 0.5, () => simulateLine(stepsA, { hours, warmupHours, reps, seed, models }), '교체 전');
+  const b = part(0.5, 1, () => simulateLine(stepsB, { hours, warmupHours, reps, seed, models }), '교체 후');
   return { a: a.throughput, b: b.throughput, aBn: a.bottleneck, bBn: b.bottleneck, diff: meanCi(b.runs.map((v, k) => v - a.runs[k])), aLeadH: a.avgLeadH, bLeadH: b.avgLeadH };
 }
 

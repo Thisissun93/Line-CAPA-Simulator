@@ -101,3 +101,36 @@ test('validateMix(steps): 계획 정지 + 전환 정지가 월 가동 시간 이
   assert.ok(validateMix(mx, NAMES, 100, st).some((e) => e.includes('계획 정지')));
   assert.equal(applyMix(st, mx, 100), st);
 });
+
+import { mixSimModels } from '../src/mix.js';
+import { simulateOnce } from '../src/linesim.js';
+test('혼류 시뮬레이션: 1모델·배수 1이면 단일 제품과 같은 결과(난수열 그대로)', () => {
+  const one = { on: true, models: [{ name: '모델 A', share: 100, f: {} }], setupMin: {}, changes: 0 };
+  const M = mixSimModels(ST, one, 200);
+  const a = simulateLine(ST, { hours: 200, warmupHours: 24, reps: 2, seed: 9 });
+  const b = simulateLine(ST, { hours: 200, warmupHours: 24, reps: 2, seed: 9, models: M });
+  assert.deepEqual(b.runs, a.runs);
+  assert.equal(b.byModel[0].throughput.mean, a.throughput.mean);
+});
+
+test('혼류 시뮬레이션: 모델별 완성 합 = 전체, WIP 합 ≈ 전체, 완성 비율 ≈ 수요 비율, 비율 가중 평균 배수 = 1', () => {
+  const mx = sampleMix(NAMES);
+  const E = applyMix(ST, mx, HOURS);
+  const M = mixSimModels(ST, mx, HOURS);
+  M.rel[0].forEach((_, i) => assert.ok(Math.abs(mx.models.reduce((a, m, k) => a + (m.share / 100) * M.rel[k][i], 0) - 1) < 1e-12));
+  const r = simulateOnce(E.map((s) => ({ ...s })), { hours: 300, warmupHours: 48, seed: 4, models: M });
+  assert.equal(r.byModel.reduce((a, x) => a + x.throughput, 0), r.throughput);
+  assert.ok(Math.abs(r.byModel.reduce((a, x) => a + x.avgWip, 0) - r.avgWip) < 1e-6);
+  r.byModel.forEach((x, k) => assert.ok(Math.abs(x.throughput / r.throughput - mx.models[k].share / 100) < 0.03, `${k}`));
+});
+
+test('혼류 시뮬레이션: 1회 생산 단위는 월 전환 횟수에 맞고, 전환 0회면 1개씩 섞음 · 형식 오류는 거부', () => {
+  const mx = sampleMix(NAMES);
+  const M = mixSimModels(ST, mx, HOURS);
+  const sw = M.lots.filter((k, j) => k !== M.lots[(j + 1) % M.lots.length]).length;
+  const cap = lineCapacity(applyMix(ST, mx, HOURS), HOURS, 0).capacity;
+  assert.ok(Math.abs((cap / M.lot) * (sw / M.lots.length) - mx.changes) / mx.changes < 0.02);
+  assert.equal(mixSimModels(ST, { ...mx, changes: 0 }, HOURS).lot, 1);
+  assert.equal(mixSimModels(ST, MIX_DEFAULT(), HOURS), null);
+  assert.throws(() => simulateLine(ST, { hours: 100, warmupHours: 0, reps: 2, models: { rel: [[1]], lots: [0], lot: 1 } }), /CT 배수/);
+});

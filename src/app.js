@@ -5,7 +5,7 @@ import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
 import { econSensitivity } from './sensitivity.js';
 import { defaultPlan, validatePlan, planTimeline, addMonths, PLAN_MIN_MONTHS, PLAN_MAX_MONTHS } from './plan.js';
-import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix, mixDetail, shareSweep, sampleMix, factorOf } from './mix.js';
+import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix, mixDetail, shareSweep, sampleMix, factorOf, mixSimModels } from './mix.js';
 import { makeScenario, parseScenario, cleanScenarioData, compareScenarios, SCENARIO_MAX_BYTES } from './scenario.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
@@ -163,6 +163,8 @@ const curCell = () => cellOf(state.cellSel);
 const effSteps = (cellId) => applyMix(state.cellSteps[cellId], state.cellMix[cellId], state.hours);
 const calcSteps = () => effSteps(state.cellSel);
 const mixTf = (cellId) => (st) => applyMix(st, state.cellMix[cellId], state.hours);
+// 혼류 시뮬레이션: 모델별 CT 배수·투입 순서(혼류 끔이면 null → 단일 제품)
+const simModels = (cellId = state.cellSel) => mixSimModels(state.cellSteps[cellId], state.cellMix[cellId], state.hours);
 // 셀 수요·이익은 화면 입력값을 쓴다
 const cellLive = (c) => ({ ...c, demand: state.cellDemand[c.id], marginWon: state.cellMargin[c.id] });
 
@@ -275,7 +277,7 @@ function nextHint(cid, R) {
 function cmpBlock(cmp, cell) {
     const inner = cmp.inner[0];
     const A = cmp.before; const B = cmp.after;
-    const simKeyS = JSON.stringify([cmp.stepsBefore, cmp.stepsAfter, state.hours, state.sim.reps, state.sim.warmupHours]);
+    const simKeyS = JSON.stringify([cmp.stepsBefore, cmp.stepsAfter, state.hours, state.sim.reps, state.sim.warmupHours, simModels(cell.id)]);
     const sr = state.swapSim && state.swapSim.key === simKeyS ? state.swapSim.res : null;
     const flowNote = cmp.changed.map((cs) => { const m = findModel(MODELS, cmp.afterSel[cs]); if (m.kind !== 'flow') return ''; const f = flowCt(m.flow); return `<p class="muted mono" style="margin:0">연속 설비 CT[s/장] = (보드 길이 ${int(m.flow.boardLengthMm)} mm + 간격 ${int(m.flow.gapMm)} mm) ÷ 속도 ${f1(f.speedMmS)} mm/s · 속도 상한 = min(장비 최대 ${f1(m.flow.maxSpeedMmS)} mm/s, 가열 구간 ${int(m.flow.heatedLengthMm)} mm ÷ 프로파일 ${int(m.flow.profileTimeS)} s) · 오븐 안 보드 약 ${f1(f.boardsInOven)}장 · 정한 쪽: ${esc(f.limitedBy)}</p>`; }).join('');
     return `
@@ -358,7 +360,7 @@ function renderLayout() {
     try { cmps[h] = compareSwap({ cell: cellLive(cellOf(h)), slots: SLOTS, models: MODELS, before: state.selection, after, hours: state.hours, overrides: overridesFor(h), transform: mixTf(h) }); } catch (e) { errs.push(e.message); }
   }
   const cmp = cmps[cid] || null;
-  if (cmp) state._swapArgs = { key: JSON.stringify([cmp.stepsBefore, cmp.stepsAfter, state.hours, state.sim.reps, state.sim.warmupHours]), a: cmp.stepsBefore, b: cmp.stepsAfter };
+  if (cmp) { const sm = simModels(cid); state._swapArgs = { key: JSON.stringify([cmp.stepsBefore, cmp.stepsAfter, state.hours, state.sim.reps, state.sim.warmupHours, sm]), a: cmp.stepsBefore, b: cmp.stepsAfter, models: sm }; }
   else state._swapArgs = null;
   const totalCost = Object.values(cmps).reduce((a, x) => a + x.costM, 0);
   const totalGain = Object.values(cmps).reduce((a, x) => a + x.gainWon, 0);
@@ -451,7 +453,7 @@ function renderLayout() {
     const args = state._swapArgs;
     if (!args) return;
     state.simBusy = 'swap'; state.simErr = ''; render();
-    runJob('swap', [args.a, args.b, { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps }])
+    runJob('swap', [args.a, args.b, { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps, models: args.models }])
       .then((res) => { state.swapSim = { key: args.key, res }; state.simBusy = ''; render(); })
       .catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   });
@@ -615,7 +617,7 @@ function drawProg() {
   const wait = list.length - 1;
   $prog.querySelector('.pt-s').textContent = [j.label, `${f1(el)} s 지남`, eta !== null ? `약 ${Math.max(1, Math.round(eta))} s 남음` : '남은 시간 계산 중', wait ? `뒤에 ${wait}건 대기` : ''].filter(Boolean).join(' · ');
 }
-const simKey = () => JSON.stringify([calcSteps(), state.hours, state.sim.warmupHours, state.sim.reps]); // 혼류를 바꾸면 결과도 다시
+const simKey = () => JSON.stringify([calcSteps(), state.hours, state.sim.warmupHours, state.sim.reps, simModels()]); // 혼류를 바꾸면 결과도 다시
 const SIM_COLS = [['cv', 'CT 변동계수 CV [-]', 0.05], ['mttrMin', 'MTTR [min]', 5], ['plannedH', '계획 정지 [h/월·대]', 1], ['plannedPerMonth', '계획 정지 횟수 [회/월]', 1], ['idealCtMin', '이상 CT [min/개·대]', 0.1], ['buffer', '앞 버퍼 [개]', 1], ['batch', '배치 크기 [개]', 1]];
 const STACK = [['busy', '가공', '#1d4ed8'], ['down', '고장', '#c2410c'], ['blocked', '배출 대기(뒤 공정 꽉 참)', '#7c3aed'], ['starved', '자재 대기(앞 공정 지연)', '#cbd5e1']]; // 흰 글자 대비 4.5:1 이상
 
@@ -688,6 +690,21 @@ function planSection() {
 // ---------- 혼류(여러 모델) ----------
 function mixTag() { const m = state.cellMix[state.cellSel]; return m?.on && !validateMix(m, state.steps.map((x) => x.name), state.hours, state.steps).length ? `<span class="muted">혼류 ${m.models.length}모델 · </span>` : ''; }
 const MIX_COL = ['#1d4ed8', '#c2410c', '#15803d', '#7c3aed'];
+// 혼류 시뮬레이션 결과(아래 '시뮬레이션 실행' 뒤): 모델별 완성·WIP·리드타임
+function mixSimHtml(mx, D) {
+  const sr = state.simRes && state.simRes.key === simKey() ? state.simRes.res : null;
+  const sm = simModels();
+  const how = sm ? `투입: ${sm.lot === 1 ? '1개씩 고르게 섞음(전환 0회)' : `모델별 ${int(sm.lot)}개씩 묶어 차례로(월 약 ${int(mx.changes)}회 전환)`}` : '';
+  if (!sr?.byModel) return `<h3 class="sub">혼류 시뮬레이션 · 모델별 WIP·리드타임</h3><p class="muted" style="margin:0">아래 '시뮬레이션 실행'을 누르면 모델마다 다른 CT로 부품을 흘려 모델별 완성 수·WIP·리드타임을 봅니다. ${esc(how)}</p>`;
+  const B = sr.byModel.map((x, k) => ({ ...x, name: mx.models[k].name }));
+  return `<h3 class="sub">혼류 시뮬레이션 · 모델별 완성 vs 수요 [개/월]</h3>
+    <div class="scroll">${beforeAfter(B.map((x, k) => ({ label: x.name, a: D.models[k].demand, b: x.throughput.mean, hi: x.throughput.mean < D.models[k].demand })), { unit: '개/월', aText: '수요', bText: '시뮬레이션', labelW: 100, title: '혼류 시뮬레이션 모델별 완성 대 수요' })}</div>
+    <h3 class="sub">모델별 평균 WIP [개]</h3>
+    <div class="scroll">${hbars(B.map((x, k) => ({ label: x.name, segs: [{ v: x.avgWip, color: MIX_COL[k], name: 'WIP' }] })), { unit: '개', labelW: 100, title: '모델별 평균 WIP' })}</div>
+    <h3 class="sub">모델별 리드타임 평균·P90 [min] (투입 → 완성)</h3>
+    <div class="scroll">${beforeAfter(B.map((x) => ({ label: x.name, a: x.avgLeadH * 60, b: x.p90LeadH * 60 })), { unit: 'min', aText: '평균', bText: 'P90', labelW: 100, lowerIsBetter: true, title: '모델별 리드타임 평균과 P90 [min]' })}</div>
+    <p class="muted" style="margin:0">${esc(how)} · 모델 전환 정지는 계획 정지로 들어감 · 같은 난수열(공통 난수) · 반복 ${int(state.sim.reps)}회 평균 · WIP 합 ${f1(B.reduce((a, x) => a + x.avgWip, 0))} 개 = 전체 평균 WIP ${f1(sr.avgWip)} 개</p>`;
+}
 function mixSection() {
   const mx = state.cellMix[state.cellSel];
   const base = state.steps; const names = base.map((x) => x.name);
@@ -722,7 +739,8 @@ function mixSection() {
       <h3 class="sub">단계별 실효 시간 중 모델 몫 [s/개] · 가장 긴 단계 = 혼류 병목 · Takt보다 길면 수요 미달</h3>
       <div class="scroll">${hbars(D.load.map((r) => ({ label: `${r.name}${r.name === D.bottleneck ? ' · 병목' : ''}`, segs: r.parts.map((x, i) => ({ v: x.v, color: MIX_COL[i], name: x.name })) })), { unit: 's/개', labelW: 170, refLine: D.taktS ? { v: D.taktS, label: `Takt ${f1(D.taktS)} s/개` } : null, title: `단계별 실효 시간 중 모델 몫과 Takt ${D.taktS ? f1(D.taktS) : ''} s/개, 병목 ${D.bottleneck}` })}</div>
       ${legend(mx.models.map((m, i) => [m.name, MIX_COL[i]]))}
-      <p class="muted" style="margin:0">실효 시간 = CT × (1 + 재작업률) ÷ (가동률 × 설비 대수) · 가동률은 모델 전환 정지를 뺀 값 · 모델별 WIP·리드타임은 아직 계산하지 않습니다(등가 단일 제품 시뮬레이션).</p>`;
+      <p class="muted" style="margin:0">실효 시간 = CT × (1 + 재작업률) ÷ (가동률 × 설비 대수) · 가동률은 모델 전환 정지를 뺀 값</p>
+      ${mixSimHtml(mx, D)}`;
   } else {
     const m = D.models[v];
     const pts = shareSweep(base, mx, state.hours, state.demand, v, 21);
@@ -911,7 +929,7 @@ function bindSim() {
   $main.querySelectorAll('[data-mset]').forEach((el) => el.addEventListener('change', () => { const m = MX(); m.setupMin = { ...m.setupMin, [nm()[Number(el.dataset.mset)]]: Number(el.value) }; render(); }));
   $main.querySelector('#mixChg')?.addEventListener('change', (e) => { MX().changes = Number(e.target.value); render(); });
   $main.querySelectorAll('[data-mixv]').forEach((b) => b.addEventListener('click', () => { state.mixView = b.dataset.mixv === 'all' ? 'all' : Number(b.dataset.mixv); render(); }));
-  const simArgs = () => [calcSteps(), { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps }];
+  const simArgs = () => [calcSteps(), { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps, models: simModels() }];
   $main.querySelectorAll('input[data-sk]').forEach((el) => el.addEventListener('change', () => { state.steps[Number(el.dataset.si)][el.dataset.sk] = Number(el.value); render(); }));
   $main.querySelector('#simWarm')?.addEventListener('change', (e) => { state.sim.warmupHours = Number(e.target.value); render(); });
   $main.querySelector('#simReps')?.addEventListener('change', (e) => { state.sim.reps = Number(e.target.value); render(); });
@@ -923,7 +941,7 @@ function bindSim() {
     runJob('line', simArgs()).then((res) => { state.simRes = { key, res }; if (!state.invOptsEdited) state.invOpts = null; /* 손으로 고친(또는 시나리오로 불러온) 개선안은 지키고, 추천안만 새 결과로 */ state.simBusy = ''; runScenarios(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   });
   $main.querySelector('#wfStep')?.addEventListener('change', (e) => { state.wfStep = e.target.value.replace(/ \(동적 병목\)$/, ''); render(); });
-  $main.querySelector('#runSweep')?.addEventListener('click', () => { const key = simKey(); go('sweep', [calcSteps(), [1, 2, 5, 10, 20, 50], { hours: state.hours, warmupHours: state.sim.warmupHours, reps: 3 }], (rows) => { state.sweepRes = { key, rows }; }); });
+  $main.querySelector('#runSweep')?.addEventListener('click', () => { const key = simKey(); go('sweep', [calcSteps(), [1, 2, 5, 10, 20, 50], { hours: state.hours, warmupHours: state.sim.warmupHours, reps: 3, models: simModels() }], (rows) => { state.sweepRes = { key, rows }; }); });
   $main.querySelector('#margin')?.addEventListener('change', (e) => { state.cellMargin[state.cellSel] = Number(e.target.value); render(); });
   $main.querySelectorAll('[data-ok]').forEach((el) => el.addEventListener('change', () => {
     const o = state.invOpts[Number(el.dataset.ok)]; state.invOptsEdited = true;
@@ -940,11 +958,11 @@ function bindSim() {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
     const ir = state.invRes?.key === key ? state.invRes.res : null; if (!ir) return;
     const top = ir.rows.slice(0, 3).map((r) => r.option);
-    go('sens', [calcSteps(), top, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }, PHYS], (res) => { state.sensRes = { key, res }; });
+    go('sens', [calcSteps(), top, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours, models: simModels() }, PHYS], (res) => { state.sensRes = { key, res }; });
   });
   $main.querySelector('#runInv')?.addEventListener('click', () => {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
-    go('invest', [calcSteps(), state.invOpts, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }], (res) => { state.invRes = { key, res }; });
+    go('invest', [calcSteps(), state.invOpts, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours, models: simModels() }], (res) => { state.invRes = { key, res }; });
   });
 }
 
@@ -970,7 +988,7 @@ function runScenarios() {
   const valid = opts.filter(Boolean);
   state.simBusy = 'scen';
   render();
-  runJob('invest', [calcSteps(), valid, { hours: state.hours, demand: state.demand, marginWon: 1, reps: state.sim.reps, warmupHours: state.sim.warmupHours }])
+  runJob('invest', [calcSteps(), valid, { hours: state.hours, demand: state.demand, marginWon: 1, reps: state.sim.reps, warmupHours: state.sim.warmupHours, models: simModels() }])
     .then((r) => {
       const byLabel = (o) => (o ? r.rows.find((x) => x.option.type === o.type && x.option.step === o.step) : null);
       state.scenRes = { key, base: r.base.throughput.mean, baseHalf: r.base.throughput.half, rows: opts.map(byLabel) };
