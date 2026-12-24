@@ -244,3 +244,35 @@ export function scatter(pts, { width = 1000, height = 330, xUnit = '', yUnit = '
   for (const q of pts) p.push(`<circle cx="${X(q.x)}" cy="${Y(q.y)}" r="${q.hi ? 8 : q.frontier ? 6 : 4}" fill="${q.hi ? '#1d4ed8' : q.frontier ? '#16a34a' : '#cbd5e1'}" stroke="#fff" stroke-width="1.5" ${q.key != null ? `data-combo="${esc(q.key)}" style="cursor:pointer"` : ''}><title>${esc(q.title || '')}</title></circle>${q.label ? `<text x="${X(q.x) + 10}" y="${Y(q.y) - 8}" font-size="12" font-weight="700" fill="#1d4ed8">${esc(q.label)}</text>` : ''}`);
   return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="투자비와 월 이익 증가">${p.join('')}</svg>`;
 }
+
+// 토네이도(민감도). rows = [{ label, lo: { v, text, keep, to? }, hi: { v, text, keep, to? } }] (v = 지표 값, Infinity = 계산 불가)
+// center = 지금 가정의 값. 값이 작을수록 좋은 지표(회수 기간)를 가정해 왼쪽 = 좋아짐. 1순위가 바뀌는 끝은 빨강 점 + '→ 안 이름'.
+export function tornado(rows, center, { unit = '', width = 980, labelW = 190, rightW = 250, rowH = 40, infText = '회수 불가', title = '민감도 토네이도 차트' } = {}) {
+  const fin = rows.flatMap((r) => [r.lo.v, r.hi.v]).concat(center).filter(Number.isFinite);
+  const lo = Math.min(...fin); const hi = Math.max(...fin);
+  const pad = (hi - lo) * 0.08 || Math.abs(center) * 0.1 || 1;
+  const a = Math.max(0, lo - pad); const b = hi + pad;
+  const plotW = width - labelW - rightW;
+  const X = (v) => labelW + (Number.isFinite(v) ? ((v - a) / (b - a)) * plotW : plotW + 14);
+  const H = rows.length * rowH + 40;
+  const parts = [`<text x="${X(center)}" y="12" text-anchor="middle" font-size="11" fill="#334155">지금 ${esc(n1(center))} ${esc(unit)}</text>`,
+    `<line x1="${X(center)}" y1="18" x2="${X(center)}" y2="${H - 18}" stroke="#334155" stroke-width="1.5"/>`];
+  rows.forEach((r, i) => {
+    const y = 22 + i * rowH; const m = y + rowH / 2;
+    parts.push(`<text x="${labelW - 10}" y="${m}" text-anchor="end" dominant-baseline="middle" font-size="12.5" font-weight="600" fill="#0f172a">${esc(r.label)}</text>`);
+    for (const e of [r.lo, r.hi]) {
+      const x0 = X(center); const x1 = X(e.v);
+      const good = Number.isFinite(e.v) && e.v <= center;
+      parts.push(`<rect x="${Math.min(x0, x1)}" y="${y + 8}" width="${Math.max(1, Math.abs(x1 - x0))}" height="${rowH - 16}" fill="${good ? '#86efac' : '#fdba74'}" rx="2"><title>${esc(r.label)} ${esc(e.text)}: ${Number.isFinite(e.v) ? `${n1(e.v)} ${esc(unit)}` : esc(infText)}${e.keep ? ' · 1순위 유지' : ` · 1순위가 ${esc(e.to || '')}(으)로 바뀜`}</title></rect>`);
+      parts.push(`<circle cx="${x1}" cy="${m}" r="${e.keep ? 4 : 6}" fill="${e.keep ? '#475569' : '#dc2626'}"/>`);
+      const left = x1 < x0;
+      parts.push(`<text x="${x1 + (left ? -8 : 8)}" y="${y + 6}" text-anchor="${left ? 'end' : 'start'}" font-size="11" fill="#334155">${esc(e.text)} · ${Number.isFinite(e.v) ? `${esc(n1(e.v))} ${esc(unit)}` : esc(infText)}</text>`);
+    }
+    const flips = [r.lo, r.hi].filter((e) => !e.keep);
+    // 끝마다 자기 결과를 쓴다(두 끝이 같은 안으로 바뀔 때만 묶음)
+    const flipTxt = flips.length === 2 && flips[0].to === flips[1].to ? `${flips[0].text} · ${flips[1].text}: → ${flips[0].to || ''}` : flips.map((e) => `${e.text}: → ${e.to || ''}`).join(' / ');
+    parts.push(`<text x="${width - rightW + 22}" y="${m}" dominant-baseline="middle" font-size="12" font-weight="${flips.length ? 700 : 400}" fill="${flips.length ? '#b91c1c' : '#15803d'}">${flips.length ? esc(flipTxt) : '1순위 유지'}<title>${esc(flips.length ? flipTxt : '1순위 유지')}</title></text>`);
+  });
+  parts.push(`<text x="${labelW}" y="${H - 4}" font-size="11" fill="#15803d">← 짧아짐(좋아짐)</text><text x="${labelW + plotW}" y="${H - 4}" text-anchor="end" font-size="11" fill="#c2410c">길어짐(나빠짐) →</text>`);
+  return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" font-family="inherit" role="img" aria-label="${esc(title)}">${parts.join('')}</svg>`;
+}

@@ -227,3 +227,8 @@ dialog#gloss::backdrop { background: rgba(15,23,42,.45); }
 .tourcard .tc-btns { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .tourcard.dock { position: fixed; left: 8px !important; right: 8px; bottom: 8px; top: auto !important; width: auto !important; }
 @media print { #tourBtn { display: none !important; } }
+/* 투자 결정 민감도 */
+.verdict { padding: 10px 14px; border-radius: 10px; margin: 4px 0 10px; font-size: 14px; line-height: 1.5; }
+.verdict.ok { background: #f0fdf4; border: 1px solid #86efac; color: #14532d; }
+.verdict.warn { background: #fff7ed; border: 1px solid #fdba74; color: #7c2d12; }
+.flipl { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }

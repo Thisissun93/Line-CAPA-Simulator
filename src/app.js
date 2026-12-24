@@ -3,6 +3,7 @@ import { lineCapacity, scenario, validateStep } from './capa.js';
 import { withSimDefaults, validateSim, lossWaterfall } from './linesim.js';
 import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from './downtime.js';
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
+import { econSensitivity } from './sensitivity.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
 import { suggestAutomation, searchLinks, automationPrompt } from './automate.js';
@@ -10,7 +11,7 @@ import { etaS } from './progress.js';
 import { compareEffect, AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
 import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, effectMetrics, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
-import { hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
+import { tornado, hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
 import { rankCombos, bestWithin } from './portfolio.js';
 import { RAW_HEAD, CONVERT_DEFAULTS } from './convert.js';
 const RAW_NAMES_UI = Object.fromEntries(LOG_MACHINES.map((m, i) => [m.eq, `${m.slot}-0${i + 1}`])); // lossjobs.RAW_NAMES와 같은 규칙(시연 원본 자동 연결)
@@ -96,7 +97,7 @@ function equipList() {
 // 화면별 처음값(리셋에 같은 값을 쓰도록 한곳에서 만든다)
 const LOSS_DEFAULT = () => ({ res: null, busy: false, err: '', csv: '', timerCsv: '', name: '예시 로그 7일(합성)', thresholdS: null, day: 0, range: 'day', sumFrom: 0, sumTo: 6, sumShift: 'all', sumKind: 'B', eq: 'AOI 검사기', ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])) });
 const DT_DEFAULT = () => ({ csv: SAMPLE_DT, name: '솔더 페이스트 인쇄기 작업 지침(합성 예시)', autoRemainPct: 20, lossWonPerHour: 1500000, kitInvestM: 80, lineStep: DT_LINE_STEP, msg: null, open: '' });
-const SIM_DEFAULT = () => ({ warmupHours: 72, reps: 5, marginWon: 2000 });
+const SIM_DEFAULT = () => ({ warmupHours: 72, reps: 5, marginWon: 2000, sensPct: 20 }); // sensPct: 민감도 변화 폭[%]
 const state = {
   capaView: 'layout', // layout | line | seq | down | loss
   loss: LOSS_DEFAULT(),
@@ -123,6 +124,7 @@ const state = {
   sweepRes: null, // { key, rows }
   invOpts: null, // 개선안 목록
   invRes: null, // { key, res }
+  sensRes: null, // { key, res } 물리 가정 민감도(가동률·CT, 상위 3안)
   simBusy: '', // 'line' | 'sweep' | 'invest' | 'scen' | 'swap'
   simErr: '',
   seqPipeline: false, seqOpen: false, simInOpen: false, autoText: '', autoTargets: [],
@@ -547,14 +549,14 @@ function runJob(kind, args) {
   }
   if (!worker) {
     // Worker를 못 쓰는 환경: 같은 계산을 화면 스레드에서 실행
-    return Promise.all([import('./linesim.js'), import('./invest.js'), import('./layout.js'), import('./lossjobs.js')]).then(([L, I, Y, J]) => ({ line: L.simulateLine, sweep: L.bufferSweep, invest: I.evaluateOptions, swap: Y.simCompare, lossSample: J.lossSample, lossAnalyze: J.lossAnalyze, convertJob: J.convertJob, rawSample: J.rawSample, afterSample: J.afterSample })[kind](...args));
+    return Promise.all([import('./linesim.js'), import('./invest.js'), import('./layout.js'), import('./lossjobs.js'), import('./sensitivity.js')]).then(([L, I, Y, J, Z]) => ({ sens: Z.physSensitivity, line: L.simulateLine, sweep: L.bufferSweep, invest: I.evaluateOptions, swap: Y.simCompare, lossSample: J.lossSample, lossAnalyze: J.lossAnalyze, convertJob: J.convertJob, rawSample: J.rawSample, afterSample: J.afterSample })[kind](...args));
   }
   return new Promise((resolve, reject) => { const id = ++jobId; pending.set(id, { resolve, reject }); jobStart(id, kind); worker.postMessage({ id, kind, args }); });
 }
 
 // ---------- 계산 진행률(화면 아래 알림) ----------
 // 0.4 s 넘게 걸리는 계산만 보여 준다(짧은 계산은 깜빡이지 않게). 진행률은 Worker가 단계·반복마다 보낸다.
-const JOB_NAME = { line: '라인 시뮬레이션', sweep: '버퍼 1~50개 비교', invest: '투자안 평가', swap: '교체 전·후 시뮬레이션', lossSample: '예시 로그 만들기·손실 분석', lossAnalyze: '상태 로그 손실 분석', convertJob: '경광등 신호 변환', rawSample: '원본 예시 만들기', afterSample: '개선 후 예시 로그 분석' };
+const JOB_NAME = { line: '라인 시뮬레이션', sweep: '버퍼 1~50개 비교', invest: '투자안 평가', swap: '교체 전·후 시뮬레이션', lossSample: '예시 로그 만들기·손실 분석', lossAnalyze: '상태 로그 손실 분석', convertJob: '경광등 신호 변환', rawSample: '원본 예시 만들기', afterSample: '개선 후 예시 로그 분석', sens: '투자 결정 민감도(가동률·사이클타임)' };
 const jobs = new Map(); // id → { kind, v, label, t0 }
 const $prog = document.createElement('div');
 $prog.className = 'progtoast no-print'; $prog.hidden = true;
@@ -591,7 +593,7 @@ function drawProg() {
 }
 const simKey = () => JSON.stringify([state.steps, state.hours, state.sim.warmupHours, state.sim.reps]);
 const SIM_COLS = [['cv', 'CT 변동계수 CV [-]', 0.05], ['mttrMin', 'MTTR [min]', 5], ['plannedH', '계획 정지 [h/월·대]', 1], ['plannedPerMonth', '계획 정지 횟수 [회/월]', 1], ['idealCtMin', '이상 CT [min/개·대]', 0.1], ['buffer', '앞 버퍼 [개]', 1], ['batch', '배치 크기 [개]', 1]];
-const STACK = [['busy', '가공', '#1d4ed8'], ['down', '고장', '#c2410c'], ['blocked', '배출 대기(뒤 공정 꽉 참)', '#a78bfa'], ['starved', '자재 대기(앞 공정 지연)', '#cbd5e1']];
+const STACK = [['busy', '가공', '#1d4ed8'], ['down', '고장', '#c2410c'], ['blocked', '배출 대기(뒤 공정 꽉 참)', '#7c3aed'], ['starved', '자재 대기(앞 공정 지연)', '#cbd5e1']]; // 흰 글자 대비 4.5:1 이상
 
 function lineChart(rows, demand) {
   const W = 640, H = 240, L = 64, R = 64, T = 28, B = 40;
@@ -699,12 +701,12 @@ function investSection(sr, names) {
   <section class="card" aria-label="개선안 투자 비교">
     <div class="head"><h2>개선안 투자 비교 · 정적 vs 시뮬레이션</h2><span class="muted">같은 난수열(공통 난수)로 기준안과 비교 · 판매 가능 증가 = 수요 한도 안의 증가 · 투자비·공헌이익은 가정값</span>
       <div class="controls"><button type="button" class="btn ghost" id="invAdd">개선안 추가</button><button type="button" class="btn ghost" id="invReset">추천안으로 다시 채우기</button></div></div>
-    <div class="scroll"><table><thead><tr><th>종류</th><th>단계</th><th>값</th><th>투자비 [백만원]</th><th></th></tr></thead><tbody>
-    ${opts.map((o, k) => `<tr><td><select data-ok="${k}" data-of="type">${Object.entries(OPTION_TYPES).map(([t, v]) => `<option value="${t}" ${o.type === t ? 'selected' : ''}>${v.label}</option>`).join('')}</select></td>
-      <td><select data-ok="${k}" data-of="step">${names.map((n) => `<option ${o.step === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
-      <td><input type="number" class="cap-in" data-ok="${k}" data-of="amount" step="${o.type === 'machine' || o.type === 'buffer' ? 1 : 5}" value="${o.amount}"> <span class="muted">${OPTION_TYPES[o.type].unit}</span></td>
-      <td><input type="number" class="cap-in" data-ok="${k}" data-of="costM" step="5" value="${o.costM}"></td>
-      <td><button type="button" class="btn ghost" data-odel="${k}" aria-label="개선안 삭제">삭제</button></td></tr>`).join('')}
+    <div class="scroll"><table><thead><tr><th>종류</th><th>단계</th><th>값</th><th>투자비 [백만원]</th><th><span class="sr-only">삭제</span></th></tr></thead><tbody>
+    ${opts.map((o, k) => `<tr><td><select data-ok="${k}" data-of="type" aria-label="개선안 ${k + 1} 종류">${Object.entries(OPTION_TYPES).map(([t, v]) => `<option value="${t}" ${o.type === t ? 'selected' : ''}>${v.label}</option>`).join('')}</select></td>
+      <td><select data-ok="${k}" data-of="step" aria-label="개선안 ${k + 1} 단계">${names.map((n) => `<option ${o.step === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
+      <td><input type="number" class="cap-in" data-ok="${k}" data-of="amount" aria-label="개선안 ${k + 1} 값 [${OPTION_TYPES[o.type].unit}]" step="${o.type === 'machine' || o.type === 'buffer' ? 1 : 5}" value="${o.amount}"> <span class="muted">${OPTION_TYPES[o.type].unit}</span></td>
+      <td><input type="number" class="cap-in" data-ok="${k}" data-of="costM" aria-label="개선안 ${k + 1} 투자비 [백만원]" step="5" value="${o.costM}"></td>
+      <td><button type="button" class="btn ghost" data-odel="${k}" aria-label="개선안 ${k + 1} 삭제">삭제</button></td></tr>`).join('')}
     </tbody></table></div>
     <div class="head">
       <label class="f">개당 공헌이익 [원/개] <input type="number" class="cap-in" id="margin" min="1" step="1000" value="${state.cellMargin[state.cellSel]}"></label>
@@ -717,6 +719,50 @@ function investSection(sr, names) {
         <td>${r.simDelta.mean >= 0 ? '+' : ''}${int(r.simDelta.mean)} ± ${int(r.simDelta.half)}</td><td>${int(r.sellGain)}</td><td>${f1(r.gainWon / 1e6)}</td><td>${payback(r.paybackMonths)}</td><td>${esc(r.newBottleneck)}</td><td class="${r.note.startsWith('정적 계산에는') ? 'ok' : r.note ? 'bad' : ''}">${esc(r.note)}</td></tr>`).join('')}
     </tbody></table></div>
     <p class="muted" style="margin:0">기준 처리량 ${int(ir.base.throughput.mean)} 개/월 · 정적 CAPA ${int(ir.baseStatic)} 개/월 · 회수 기간[월] = 투자비 ÷ 월 이익 증가 · '정적 계산이 효과를 과대평가' = 시뮬레이션 증가가 정적 증가의 절반 미만이거나 유의하지 않음</p>` : ''}
+  </section>
+  ${ir ? sensSection(ir) : ''}`;
+}
+
+// ---------- 투자 결정 민감도: 가정이 틀려도 1순위가 그대로인가 ----------
+const sgnPct = (v) => `${v > 0 ? '+' : '−'}${Math.abs(v)} %`;
+const PHYS = { availPp: 0.02, ctPct: 0.05 }; // 물리 가정 변화 폭(가동률 %p, CT %)
+const paybackTxt = (m) => (Number.isFinite(m) ? (m < 1 ? `${f1(m * 30)} 일` : `${f1(m)} 개월`) : '회수 불가');
+function sensNow(ir) {
+  const d = state.sim.sensPct / 100;
+  const econ = econSensitivity(ir, { demand: state.demand, marginWon: state.cellMargin[state.cellSel] }, d);
+  if (!econ) return null; // 투자안이 없으면 민감도도 없음
+  const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
+  const phys = state.sensRes && state.sensRes.key === key ? state.sensRes.res : null;
+  const top3 = ir.rows.slice(0, 3);
+  // 물리 가정: 상위 3안 중 지금 1순위(0번)가 그대로인지, 그 안의 회수 기간
+  const physRows = phys ? ['가동률', '사이클타임'].map((name) => {
+    const cs = phys.filter((c) => c.name === name);
+    const e = (side) => { const c = cs.find((x) => x.side === side); const me = c.rows.find((x) => x.idx === 0); return { v: me.paybackMonths, text: c.text, keep: !c.noGain && c.topIdx === 0, to: c.noGain ? '투자 불필요' : top3[c.topIdx]?.label, noGain: c.noGain, clipped: c.clipped }; };
+    return { label: `${name} ${name === '가동률' ? `±${PHYS.availPp * 100} %p` : `±${PHYS.ctPct * 100} %`}`, lo: e('lo'), hi: e('hi'), phys: true };
+  }) : [];
+  const econRows = econ.params.map((p) => ({ label: `${p.name} ±${state.sim.sensPct} %`, lo: { v: p.lo.payback, text: `−${state.sim.sensPct} %`, keep: p.lo.keep, noGain: p.lo.noGain, to: p.lo.noGain ? '투자 불필요' : p.lo.top.label }, hi: { v: p.hi.payback, text: `+${state.sim.sensPct} %`, keep: p.hi.keep, noGain: p.hi.noGain, to: p.hi.noGain ? '투자 불필요' : p.hi.top.label }, p }));
+  const rows = [...econRows, ...physRows].sort((a, b) => { const sw = (r) => (Number.isFinite(r.lo.v) && Number.isFinite(r.hi.v) ? Math.abs(r.hi.v - r.lo.v) : Infinity); return sw(b) - sw(a); });
+  const flipRows = rows.filter((r) => !r.lo.keep || !r.hi.keep);
+  return { econ, phys, rows, flipRows, key, top3, keep: !flipRows.length };
+}
+function sensSection(ir) {
+  const S = sensNow(ir);
+  if (!S) return '';
+  const busy = state.simBusy === 'sens';
+  const flipText = (p) => (p.scaleAll ? '모든 안에 똑같이 곱해져 순위는 안 바뀜' : p.flip?.noGain ? `<strong class="bad">${sgnPct(p.flip.pct)}</strong>부터 어떤 안도 더 팔 수 없음(수요 ≤ 지금 처리량) → 투자 불필요` : p.flip ? `<strong class="bad">${sgnPct(p.flip.pct)}</strong>부터 '${esc(p.flip.to)}'가 1순위` : '±50 % 안에서는 안 바뀜');
+  return `
+  <section class="card" aria-label="투자 결정 민감도">
+    <div class="head"><h2>투자 결정 민감도 · 가정이 틀려도 1순위가 그대로인가</h2><span class="muted">지표 = 지금 1순위 '${esc(S.econ.top.label)}'의 회수 기간 · 순위 기준은 위 표와 같음(회수 기간 짧은 순)</span></div>
+    <div class="verdict ${S.keep ? 'ok' : 'warn'}" role="status"><strong>${S.keep ? '✓ 1순위 유지' : '⚠ 1순위가 바뀔 수 있음'}</strong> · ${S.keep ? `아래 가정이 모두 ±${state.sim.sensPct} %${S.phys ? `, 가동률 ±${PHYS.availPp * 100} %p, 사이클타임 ±${PHYS.ctPct * 100} %` : ''} 틀려도 '${esc(S.econ.top.label)}'가 1순위입니다.${S.phys ? '' : ' 가동률·사이클타임은 아래 단추로 확인하세요.'}` : `${S.flipRows.map((r) => { const nm = esc(r.label.replace(/ ±.*$/, '')); const first = r.p?.flip ? ` (처음 바뀌는 지점 ${sgnPct(r.p.flip.pct)})` : ''; return [r.lo, r.hi].filter((x) => !x.keep).map((e) => (e.noGain ? `${nm} ${esc(e.text)}에서는 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${esc(e.text)}에서 '${esc(e.to)}'가 1순위`)).join(' · ') + first; }).join(' · ')}. 이 가정부터 현장 값으로 확인하세요.`}</div>
+    <div class="head">
+      <label class="f">경제 가정 변화 폭 <select id="sensPct">${[10, 20, 30].map((v) => `<option value="${v}" ${state.sim.sensPct === v ? 'selected' : ''}>±${v} %</option>`).join('')}</select></label>
+      <button type="button" class="btn ghost" id="runSens" ${busy || state.simBusy ? 'disabled' : ''}>${busy ? '계산 중…' : S.phys ? '가동률·사이클타임 다시 확인' : `가동률·사이클타임까지 확인 (상위 ${S.top3.length}안 · 시뮬레이션 ${4 * (S.top3.length + 1)}회)`}</button>
+      <span class="muted">수요·공헌이익·투자비는 이미 돌린 시뮬레이션 결과로 바로 계산 · 가동률·사이클타임은 처리량이 바뀌어 같은 난수열로 다시 시뮬레이션</span>
+    </div>
+    <div class="scroll">${tornado(S.rows, S.econ.top.payback, { unit: '개월', title: `투자 결정 민감도 토네이도: 1순위 ${S.econ.top.label}의 회수 기간이 가정마다 바뀌는 폭. ${S.keep ? '모든 가정에서 1순위 유지' : '일부 가정에서 1순위가 바뀜'}` })}</div>
+    ${legend([['짧아짐(좋아짐)', '#86efac'], ['길어짐(나빠짐)', '#fdba74'], ['빨강 점 = 이 끝에서 1순위가 바뀜', '#dc2626']])}
+    <ul class="flipl">${S.econ.params.map((p) => `<li><strong>${esc(p.name)}</strong>${p.base !== null ? ` <span class="muted">(지금 ${int(p.base)} ${esc(p.unit)})</span>` : ''}: ${flipText(p)}</li>`).join('')}
+      ${S.phys ? S.rows.filter((r) => r.phys).map((r) => `<li><strong>${esc(r.label)}</strong>: ${[r.lo, r.hi].map((e) => `${esc(e.text)} → ${e.keep ? '유지' : e.noGain ? '<strong class="bad">투자 불필요(어떤 안도 더 팔 수 없음)</strong>' : `<strong class="bad">'${esc(e.to)}'</strong>`}${e.clipped ? ' <span class="muted">(일부 단계는 계획 정지 몫 한도에서 자름)</span>' : ''}`).join(' · ')}</li>`).join('') : ''}</ul>
   </section>`;
 }
 
@@ -751,6 +797,13 @@ function bindSim() {
   $main.querySelectorAll('[data-odel]').forEach((el) => el.addEventListener('click', () => { state.invOpts.splice(Number(el.dataset.odel), 1); render(); }));
   $main.querySelector('#invAdd')?.addEventListener('click', () => { const st = state.simRes?.res.bottleneck || state.steps[0].name; state.invOpts.push({ type: 'machine', step: st, amount: 1, costM: machineCost(state.steps, st) }); render(); });
   $main.querySelector('#invReset')?.addEventListener('click', () => { state.invOpts = null; render(); });
+  $main.querySelector('#sensPct')?.addEventListener('change', (e) => { state.sim.sensPct = Number(e.target.value); render(); });
+  $main.querySelector('#runSens')?.addEventListener('click', () => {
+    const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
+    const ir = state.invRes?.key === key ? state.invRes.res : null; if (!ir) return;
+    const top = ir.rows.slice(0, 3).map((r) => r.option);
+    go('sens', [state.steps, top, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }, PHYS], (res) => { state.sensRes = { key, res }; });
+  });
   $main.querySelector('#runInv')?.addEventListener('click', () => {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
     go('invest', [state.steps, state.invOpts, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }], (res) => { state.invRes = { key, res }; });
@@ -845,7 +898,7 @@ function conclusionBar() {
         chips.push(['line', '라인', `동적 병목 <strong>${esc(sr.bottleneck)}</strong> · 시뮬레이션 ${int(sr.throughput.mean)} 개/월 · 수요 대비 <strong class="${short > 0 ? 'bad' : 'ok'}">${short > 0 ? `−${int(short)}` : `+${int(-short)}`}</strong>`]);
       } else chips.push(['line', '라인', `정적 병목 <strong>${esc(res.bottleneck)}</strong> · ${int(res.capacity)} 개/월 · 수요 대비 ${res.shortfall > 0 ? `<strong class="bad">−${int(res.shortfall)}</strong>` : '충족'} <span class="muted">(시뮬레이션 전)</span>`]);
       const ir = state.invRes && state.invOpts && state.invRes.key === JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]) ? state.invRes.res : null;
-      if (ir && ir.rows[0]) chips.push(['line', '1순위 조치', `<strong>${esc(ir.rows[0].label)}</strong> · +${int(ir.rows[0].simDelta.mean)} 개/월 · 회수 ${Number.isFinite(ir.rows[0].paybackMonths) ? (ir.rows[0].paybackMonths < 1 ? `${f1(ir.rows[0].paybackMonths * 30)}일` : `${f1(ir.rows[0].paybackMonths)}개월`) : '불가'}`]);
+      if (ir && ir.rows[0]) chips.push(['line', '1순위 조치', `<strong>${esc(ir.rows[0].label)}</strong> · +${int(ir.rows[0].simDelta.mean)} 개/월 · 회수 ${Number.isFinite(ir.rows[0].paybackMonths) ? (ir.rows[0].paybackMonths < 1 ? `${f1(ir.rows[0].paybackMonths * 30)}일` : `${f1(ir.rows[0].paybackMonths)}개월`) : '불가'} · ${(() => { const S = sensNow(ir); if (!S) return ''; return S.keep ? `<span class="ok">가정 ±${state.sim.sensPct} %에도 유지${S.phys ? '' : '(경제 가정)'}</span>` : '<strong class="bad">가정에 따라 바뀜</strong>'; })()}`]);
       else chips.push(['line', '1순위 조치', '<span class="muted">투자안 평가 실행 시 표시</span>']);
     }
   } catch { /* 입력 오류 화면에서 따로 알림 */ }
@@ -1819,7 +1872,7 @@ function resetView(view) {
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false; syncEquip(Object.keys(SLOTS));
   }
   if (view === 'line') {
-    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.scenRes = null;
+    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null;
     for (const c of CELLS) state.cellSteps[c.id] = defaultCellSteps(c.id, state.selection);
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false;
   }
