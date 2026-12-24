@@ -97,7 +97,11 @@ class Fifo {
 const MODES = ['idle', 'busy', 'blocked', 'down'];
 
 // 한 번 돌리기. steps는 withSimDefaults를 거친 단계 배열. 시간 단위는 min.
-export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEvery = 0 }) {
+// models(선택, 혼류): { rel: [모델][단계] CT 배수(혼류 평균 = 1), lots: [모델 번호…](한 바퀴 투입 순서), lot: 1회 생산 단위[개] }
+//   첫 단계에 새로 넣는 부품마다 lots를 lot개씩 차례로 돌며 모델을 정한다(난수를 쓰지 않음 → 설비 난수열 그대로).
+//   가공 시간 평균 = 단계 CT × 모델 배수(배치면 배치 안 부품 평균). 모델 전환 정지는 단계의 계획 정지에 이미 들어 있다(mix.applyMix).
+//   models가 없으면 이전과 똑같이 돈다(회귀 테스트).
+export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEvery = 0, models = null }) {
   // 설비마다 가공·재작업용과 고장용 난수열을 따로 둔다. 설비를 하나 추가해도 나머지 설비의 난수열이 그대로라
   // 기준안과 개선안을 같은 조건(공통 난수)으로 비교할 수 있다.
   const stream = (i, j, kind) => makeRand((seed * 1000003 + i * 7919 + j * 104729 + kind * 15485863) % 2147483647);
@@ -117,13 +121,18 @@ export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEve
   let exits = 0;
   let ltSum = 0;
   const lts = [];
+  const K = models ? models.rel.length : 0;
+  let released = 0;
+  const modelAt = () => models.lots[Math.floor(released++ / models.lot) % models.lots.length];
+  const wipK = new Array(K).fill(0); const wipKArea = new Array(K).fill(0);
+  const exitsK = new Array(K).fill(0); const ltK = Array.from({ length: K }, () => []);
   const trace = [];
   let nextTrace = warm;
 
   const clip = (a, b) => Math.max(0, Math.min(b, end) - Math.max(a, warm));
   const qTouch = (i) => { qArea[i] += clip(qLast[i], t) * (queue[i].length + reworkQ[i].length); qLast[i] = t; };
   const qAfter = (i) => { const L = queue[i].length + reworkQ[i].length; if (t >= warm && L > qMax[i]) qMax[i] = L; };
-  const wipTouch = () => { wipArea += clip(wipLast, t) * wip; wipLast = t; };
+  const wipTouch = () => { const d = clip(wipLast, t); wipArea += d * wip; for (let k = 0; k < K; k++) wipKArea[k] += d * wipK[k]; wipLast = t; };
 
   const machines = [];
   const byStep = steps.map(() => []);
@@ -162,15 +171,17 @@ export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEve
       qTouch(0);
       while (m.parts.length < B && reworkQ[0].length) m.parts.push(reworkQ[0].shift());
       const fresh = B - m.parts.length;
-      for (let k = 0; k < fresh; k++) m.parts.push({ t0: t, rw: 0 });
-      if (fresh) { wipTouch(); wip += fresh; }
+      if (fresh) wipTouch();
+      for (let k = 0; k < fresh; k++) { const p = { t0: t, rw: 0 }; if (K) { p.k = modelAt(); wipK[p.k]++; } m.parts.push(p); }
+      if (fresh) wip += fresh;
     } else {
       if (queue[m.i].length + reworkQ[m.i].length < B) return;
       qTouch(m.i);
       for (let k = 0; k < B; k++) m.parts.push(reworkQ[m.i].length ? reworkQ[m.i].shift() : queue[m.i].shift());
     }
     setMode(m, 'busy');
-    m.endAt = t + m.R.gamma(s.ctMin * B, s.cv);
+    const f = K ? m.parts.reduce((a, p) => a + models.rel[p.k][m.i], 0) / m.parts.length : 1; // 모델 CT 배수(배치 평균)
+    m.endAt = t + m.R.gamma(s.ctMin * B * f, s.cv);
     heap.push({ t: m.endAt, type: 'finish', m, ver: ++m.ver });
     if (m.i > 0) unblockUpstream(m.i);
   }
@@ -187,7 +198,8 @@ export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEve
       if (i === n - 1) {
         m.parts.shift();
         wipTouch(); wip--;
-        if (t >= warm) { exits++; const lt = t - p.t0; ltSum += lt; lts.push(lt); }
+        if (K) wipK[p.k]--;
+        if (t >= warm) { exits++; const lt = t - p.t0; ltSum += lt; lts.push(lt); if (K) { exitsK[p.k]++; ltK[p.k].push(lt); } }
         continue;
       }
       if (queue[i + 1].length >= steps[i + 1].buffer) break;
@@ -300,6 +312,7 @@ export function simulateOnce(steps, { hours, warmupHours = 0, seed = 1, traceEve
     p90LeadMin: exits ? lts[Math.min(lts.length - 1, Math.floor(0.9 * lts.length))] : NaN,
     steps: stepStats,
     trace,
+    ...(K ? { byModel: exitsK.map((x, k) => { const L = ltK[k].sort((a, b) => a - b); return { throughput: x, avgWip: win > 0 ? wipKArea[k] / win : 0, avgLeadMin: x ? L.reduce((a, b) => a + b, 0) / x : NaN, p90LeadMin: x ? L[Math.min(L.length - 1, Math.floor(0.9 * L.length))] : NaN }; }) } : {}),
   };
 }
 
@@ -319,12 +332,13 @@ export function simBottleneck(stepStats) {
 }
 
 // 여러 번 돌려 평균과 95% 신뢰구간. seed는 회차마다 seed + k (투자안 비교 때 같은 난수열을 쓰기 위해).
-export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed = 101, traceEvery = 0 } = {}) {
+export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed = 101, traceEvery = 0, models = null } = {}) {
   const steps = rawSteps.map(withSimDefaults);
   const errs = validateSim(steps, { hours, warmupHours, reps });
+  if (models) errs.push(...validateSimModels(models, steps.length));
   if (errs.length) throw new Error(errs.join(' '));
   const runs = [];
-  for (let k = 0; k < reps; k++) runs.push(part(k / reps, (k + 1) / reps, () => simulateOnce(steps, { hours, warmupHours, seed: seed + k * 7919, traceEvery: k === 0 ? traceEvery : 0 })));
+  for (let k = 0; k < reps; k++) runs.push(part(k / reps, (k + 1) / reps, () => simulateOnce(steps, { hours, warmupHours, seed: seed + k * 7919, traceEvery: k === 0 ? traceEvery : 0, models })));
   const avg = (f) => runs.reduce((a, r) => a + f(r), 0) / reps;
   const stepStats = steps.map((s, i) => ({
     name: s.name,
@@ -346,7 +360,23 @@ export function simulateLine(rawSteps, { hours, warmupHours = 72, reps = 5, seed
     staticBottleneck: staticRes.bottleneck,
     gapPct: staticRes.capacity > 0 ? (th.mean / staticRes.capacity - 1) * 100 : null,
     trace: runs[0].trace,
+    ...(models ? { byModel: models.rel.map((_, k) => {
+      // 리드타임은 완성이 있는 회차만(평균은 완성 수로 가중) · 모든 회차에 완성이 없을 때만 NaN
+      const has = runs.filter((r) => r.byModel[k].throughput > 0);
+      const nDone = has.reduce((a, r) => a + r.byModel[k].throughput, 0);
+      return { throughput: meanCi(runs.map((r) => r.byModel[k].throughput)), avgWip: avg((r) => r.byModel[k].avgWip),
+        avgLeadH: nDone ? has.reduce((a, r) => a + r.byModel[k].avgLeadMin * r.byModel[k].throughput, 0) / nDone / 60 : NaN,
+        p90LeadH: has.length ? has.reduce((a, r) => a + r.byModel[k].p90LeadMin, 0) / has.length / 60 : NaN };
+    }) } : {}),
   };
+}
+
+export function validateSimModels(m, nSteps) {
+  const e = [];
+  if (!m || !Array.isArray(m.rel) || !m.rel.length || !m.rel.every((r) => Array.isArray(r) && r.length === nSteps && r.every((x) => Number.isFinite(x) && x > 0))) e.push('혼류 시뮬레이션: 모델별 CT 배수 형식이 맞지 않습니다.');
+  if (!m || !Array.isArray(m.lots) || !m.lots.length || !m.lots.every((k) => Number.isInteger(k) && k >= 0 && k < (m.rel?.length || 0))) e.push('혼류 시뮬레이션: 투입 순서 형식이 맞지 않습니다.');
+  if (!m || !(Number.isInteger(m.lot) && m.lot >= 1)) e.push('혼류 시뮬레이션: 1회 생산 단위[개]는 1 이상 정수여야 합니다.');
+  return e;
 }
 
 // 버퍼 크기별 처리량·WIP·리드타임. 배치 단계 앞 버퍼는 배치 크기보다 작아지지 않게 둔다.

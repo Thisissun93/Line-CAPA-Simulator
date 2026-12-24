@@ -89,13 +89,13 @@ export function defaultOptions(rawSteps, sim) {
 
 const sellable = (x, demand) => Math.min(x, demand);
 
-export function evaluateOptions(rawSteps, options, { hours, demand, marginWon, reps = 4, warmupHours = 72, seed = 101 }) {
+export function evaluateOptions(rawSteps, options, { hours, demand, marginWon, reps = 4, warmupHours = 72, seed = 101, models = null }) {
   if (!(Number.isFinite(marginWon) && marginWon > 0)) throw new Error('개당 공헌이익[원/개]은 0보다 커야 합니다.');
   if (!(Number.isFinite(demand) && demand >= 0)) throw new Error('월 수요[개/월]는 0 이상이어야 합니다.');
   const names = rawSteps.map((s) => s.name);
   const errs = options.flatMap((o) => validateOption(o, names));
   if (errs.length) throw new Error(errs.join(' '));
-  const simOpts = { hours, warmupHours, reps, seed };
+  const simOpts = { hours, warmupHours, reps, seed, models }; // models: 혼류 시뮬레이션(없으면 단일 제품)
   const nJ = options.length + 1;
   const base = part(0, 1 / nJ, () => simulateLine(rawSteps, simOpts), `기준안 (1/${nJ})`);
   const baseStatic = lineCapacity(rawSteps.map(withSimDefaults), hours, demand).capacity;

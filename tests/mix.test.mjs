@@ -101,3 +101,64 @@ test('validateMix(steps): 계획 정지 + 전환 정지가 월 가동 시간 이
   assert.ok(validateMix(mx, NAMES, 100, st).some((e) => e.includes('계획 정지')));
   assert.equal(applyMix(st, mx, 100), st);
 });
+
+import { mixSimModels } from '../src/mix.js';
+import { simulateOnce } from '../src/linesim.js';
+test('혼류 시뮬레이션: 1모델·배수 1이면 단일 제품과 같은 결과(난수열 그대로)', () => {
+  const one = { on: true, models: [{ name: '모델 A', share: 100, f: {} }], setupMin: {}, changes: 0 };
+  const M = mixSimModels(ST, one, 200);
+  const a = simulateLine(ST, { hours: 200, warmupHours: 24, reps: 2, seed: 9 });
+  const b = simulateLine(ST, { hours: 200, warmupHours: 24, reps: 2, seed: 9, models: M });
+  assert.deepEqual(b.runs, a.runs);
+  assert.equal(b.byModel[0].throughput.mean, a.throughput.mean);
+});
+
+test('혼류 시뮬레이션: 모델별 완성 합 = 전체, WIP 합 ≈ 전체, 완성 비율 ≈ 수요 비율, 비율 가중 평균 배수 = 1', () => {
+  const mx = sampleMix(NAMES);
+  const E = applyMix(ST, mx, HOURS);
+  const M = mixSimModels(ST, mx, HOURS);
+  M.rel[0].forEach((_, i) => assert.ok(Math.abs(mx.models.reduce((a, m, k) => a + (m.share / 100) * M.rel[k][i], 0) - 1) < 1e-12));
+  const r = simulateOnce(E.map((s) => ({ ...s })), { hours: 300, warmupHours: 48, seed: 4, models: M });
+  assert.equal(r.byModel.reduce((a, x) => a + x.throughput, 0), r.throughput);
+  assert.ok(Math.abs(r.byModel.reduce((a, x) => a + x.avgWip, 0) - r.avgWip) < 1e-6);
+  r.byModel.forEach((x, k) => assert.ok(Math.abs(x.throughput / r.throughput - mx.models[k].share / 100) < 0.03, `${k}`));
+});
+
+test('혼류 시뮬레이션: 1회 생산 단위는 월 전환 횟수에 맞고, 전환 0회면 1개씩 섞음 · 형식 오류는 거부', () => {
+  const mx = sampleMix(NAMES);
+  const M = mixSimModels(ST, mx, HOURS);
+  const sw = M.lots.filter((k, j) => k !== M.lots[(j + 1) % M.lots.length]).length;
+  const cap = lineCapacity(applyMix(ST, mx, HOURS), HOURS, 0).capacity;
+  assert.ok(Math.abs((cap / M.lot) * (sw / M.lots.length) - mx.changes) / mx.changes < 0.02);
+  assert.equal(mixSimModels(ST, { ...mx, changes: 0 }, HOURS).lot, 1);
+  assert.equal(mixSimModels(ST, MIX_DEFAULT(), HOURS), null);
+  assert.throws(() => simulateLine(ST, { hours: 100, warmupHours: 0, reps: 2, models: { rel: [[1]], lots: [0], lot: 1 } }), /CT 배수/);
+});
+
+test('혼류 시뮬레이션: 5 % 단위가 아닌 비율(99 %/1 %)도 한 바퀴 투입 비율이 정확하다', () => {
+  const mx = { on: true, models: [{ name: '모델 A', share: 99, f: {} }, { name: '모델 B', share: 1, f: { [NAMES[0]]: 10 } }], setupMin: {}, changes: 0 };
+  const M = mixSimModels(ST, mx, HOURS);
+  assert.equal(M.lots.length, 100);
+  assert.equal(M.lots.filter((k) => k === 1).length, 1);
+  const m2 = mixSimModels(ST, { ...mx, models: [{ name: 'A', share: 33.3, f: {} }, { name: 'B', share: 66.7, f: {} }] }, HOURS);
+  assert.equal(m2.lots.filter((k) => k === 0).length / m2.lots.length, 0.333);
+});
+
+test('혼류 시뮬레이션: 일부 회차에만 완성이 있어도 리드타임은 그 회차들로 낸다', () => {
+  const st = [{ name: 'S', ctMin: 1.2, machines: 1, availability: 1, reworkRate: 0, cv: 1, mttrMin: 30, buffer: 10, batch: 1, plannedH: 0, plannedPerMonth: 0, idealCtMin: 1.2 }];
+  const M = { rel: [[1], [1]], lots: [...Array(99).fill(0), 1], lot: 1 };
+  const r = simulateLine(st, { hours: 1, warmupHours: 0, reps: 5, seed: 101, models: M });
+  const counts = [0, 1, 2, 3, 4].map((k) => simulateOnce(st.map((x) => ({ ...x })), { hours: 1, warmupHours: 0, seed: 101 + k * 7919, models: M }).byModel[1].throughput);
+  if (counts.some((c) => c > 0)) { assert.ok(Number.isFinite(r.byModel[1].avgLeadH)); assert.ok(Number.isFinite(r.byModel[1].p90LeadH)); }
+  else assert.ok(Number.isNaN(r.byModel[1].avgLeadH));
+});
+
+test('혼류 시뮬레이션: 전환이 아주 적어도 한 바퀴(묶음 × 칸 수)가 한 달 CAPA 안에 들어간다', () => {
+  const mx = { on: true, models: [{ name: 'A', share: 50, f: {} }, { name: 'B', share: 50, f: { [NAMES[0]]: 2 } }], setupMin: {}, changes: 1 };
+  const M = mixSimModels(ST, mx, HOURS);
+  const cap = lineCapacity(applyMix(ST, mx, HOURS), HOURS, 0).capacity;
+  assert.ok(M.lot * M.lots.length <= cap);
+  assert.ok(M.clipped && M.effChanges > 1);
+  const r = simulateLine(applyMix(ST, mx, HOURS), { hours: HOURS, warmupHours: 0, reps: 2, seed: 7, models: M });
+  assert.ok(r.byModel.every((x) => x.throughput.mean > 0)); // 두 모델 모두 완성
+});

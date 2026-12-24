@@ -115,3 +115,29 @@ export function sampleMix(stepNames) {
     changes: 20,
   };
 }
+
+// 혼류 시뮬레이션용 모델 정보(linesim.simulateOnce의 models).
+//   rel[모델][단계] = 그 모델 배수 ÷ 혼류 평균 배수 → 비율로 섞으면 평균 1(등가 CT와 같은 평균)
+//   lots = 한 바퀴 투입 순서(모델 번호) · 비율대로 고르게 섞음(가중 라운드 로빈). 칸 수 N은 모든 비율 × N ÷ 100이 정수가 되는 가장 작은 수(최대 1,000) → 한 바퀴 비율 = 입력 비율
+//   lot = 1회 생산 단위[개] = 월 CAPA × (한 바퀴 안 모델이 바뀌는 횟수 ÷ 칸 수) ÷ 월 전환 횟수 → 시뮬레이션의 월 전환 횟수 ≈ 입력 횟수
+//   전환 0회면 1개씩 섞음(lot = 1).
+export function mixSimModels(steps, mix, hours) {
+  if (!mix?.on || validateMix(mix, steps.map((s) => s.name), hours, steps).length) return null;
+  const rel = mix.models.map((m) => steps.map((s) => { const avg = mix.models.reduce((a, x) => a + (x.share / 100) * factorOf(x, s.name), 0); return factorOf(m, s.name) / avg; }));
+  let N = 1;
+  while (N < 1000 && !mix.models.every((m) => Math.abs((m.share * N) / 100 - Math.round((m.share * N) / 100)) < 1e-9)) N++;
+  const credit = mix.models.map(() => 0); const lots = [];
+  for (let j = 0; j < N; j++) {
+    mix.models.forEach((m, k) => { credit[k] += m.share; });
+    let best = 0; credit.forEach((c, k) => { if (c > credit[best]) best = k; });
+    lots.push(best); credit[best] -= 100;
+  }
+  const sw = lots.filter((k, j) => k !== lots[(j + 1) % N]).length;
+  const cap = lineCapacity(applyMix(steps, mix, hours), hours, 0).capacity;
+  // 한 바퀴(lot × N개)가 한 달 CAPA를 넘으면 측정 시간 안에 비율이 안 나오므로 lot ≤ CAPA ÷ N으로 자른다
+  //   이때 실제 월 전환 횟수(effChanges)는 입력보다 많아질 수 있어 화면에 함께 보여 준다.
+  const want = mix.changes > 0 && sw > 0 ? Math.max(1, Math.round((cap * (sw / N)) / mix.changes)) : 1;
+  const lot = Math.max(1, Math.min(want, Math.floor(cap / N)));
+  const effChanges = lot > 1 || mix.changes > 0 ? (cap * (sw / N)) / lot : 0;
+  return { names: mix.models.map((m) => m.name), rel, lots, lot, effChanges, clipped: lot < want };
+}
