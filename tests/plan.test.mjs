@@ -74,3 +74,17 @@ test('회의 안건: 발주 마감을 목표 기한으로 담는다(형식이 �
   assert.equal(makeItem({ src: '② 월별 수요', title: 't', due: '2027/01/15' }, '2026-12-25').due, '');
   assert.equal(makeItem({ src: 'x', title: 't' }).due, '');
 });
+
+test('혼류를 끈 동안 남겨 둔 달별 비율은 단일 제품 계획을 막지 않는다', () => {
+  const plan = { start: '2027-01', months: [1, 2, 3].map(() => ({ demand: 80000, shares: [50, 40, 10] })), leadWeeks: 8, installWeeks: 2 };
+  assert.deepEqual(validatePlan(plan, null), []);
+  const r = planTimeline(ST, null, HOURS, plan, '2026-12-25');
+  assert.equal(r.rows[0].capacity, CAP);
+});
+
+test('설비 0대 단계도 필요 대수를 낸다', () => {
+  const st = [{ ...ST[0], machines: 0 }];
+  const r = planTimeline(st, null, HOURS, { start: '2027-01', months: [100, 100, 100].map((d) => ({ demand: d, shares: null })), leadWeeks: 1, installWeeks: 1 }, '2026-12-25');
+  assert.equal(r.first, 0);
+  assert.deepEqual(r.peak, [{ name: ST[0].name, extra: 1 }]);
+});

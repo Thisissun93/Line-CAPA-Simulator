@@ -3,7 +3,7 @@
 // 달마다 수요[개/월]와(혼류면) 모델 비율[%]로 등가 단계를 만들어 정적 CAPA를 구한다(같은 lineCapacity · applyMix).
 // 발주 마감일 = 부족한 달 1일 − (발주~입고 리드타임 + 설치·검증 기간)[주] × 7일
 // 리드타임·설치 기간은 사용자가 넣는 가정값이다(설비·업체마다 다름).
-import { lineCapacity } from './capa.js';
+import { lineCapacity, stepCapacity } from './capa.js';
 import { applyMix, validateMix } from './mix.js';
 
 export const PLAN_MIN_MONTHS = 3;
@@ -34,7 +34,7 @@ export function validatePlan(plan, mix) {
   else plan.months.forEach((mo, i) => {
     const ym = addMonths(plan.start, i);
     if (!(fin(mo.demand) && mo.demand >= 0 && mo.demand <= 1e9)) e.push(`${ym}: 수요[개/월]는 0~1,000,000,000이어야 합니다.`);
-    if (mo.shares != null) {
+    if (mo.shares != null && mix?.on) { // 혼류를 끈 동안의 달별 비율은 검사·계산하지 않고 남겨 둔다
       if (!mix?.on || !Array.isArray(mo.shares) || mo.shares.length !== mix.models.length) e.push(`${ym}: 모델 비율 칸 수가 모델 수와 다릅니다.`);
       else if (!mo.shares.every((x) => fin(x) && x >= 0 && x <= 100) || Math.abs(mo.shares.reduce((a, b) => a + b, 0) - 100) > 1e-6) e.push(`${ym}: 모델 비율 합은 100 %여야 합니다.`);
     }
@@ -55,7 +55,8 @@ export function planTimeline(steps, mix, hours, plan, today) {
     const eff = applyMix(steps, mx, hours);
     const r = lineCapacity(eff, hours, mo.demand);
     // 모자라는 단계마다 설비가 몇 대 더 있어야 하나(같은 조건 · 1대당 처리능력 = 단계 처리능력 ÷ 설비 대수)
-    const need = r.rows.filter((x) => x.capacity < mo.demand && x.machines > 0).map((x) => ({ name: x.name, extra: Math.ceil(mo.demand / (x.capacity / x.machines) - 1e-9) - x.machines }));
+    // 1대당 처리능력은 그 단계 조건으로 설비 1대일 때(설비 0대 단계도 계산됨)
+    const need = r.rows.filter((x) => x.capacity < mo.demand).map((x) => { const per = stepCapacity({ ...x, machines: 1 }, hours); return { name: x.name, extra: per > 0 ? Math.ceil(mo.demand / per - 1e-9) - x.machines : null }; });
     return { ym, demand: mo.demand, capacity: r.capacity, bottleneck: r.bottleneck, short: r.capacity < mo.demand, gap: mo.demand - r.capacity, need, mixShares: mixOk ? mx.models.map((m) => m.share) : null };
   });
   const first = rows.findIndex((r) => r.short);

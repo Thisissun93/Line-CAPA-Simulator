@@ -90,8 +90,8 @@ export function cleanScenarioData(d, ctx) {
     const x = { start: str(p.start, 7) ? p.start : '', months: p.months.map((m) => ({ demand: m.demand, shares: Array.isArray(m.shares) ? m.shares.slice(0, MIX_MAX_MODELS) : null })), leadWeeks: p.leadWeeks, installWeeks: p.installWeeks };
     const mx = out.cellMix[c.id];
     const mixOk = mx?.on && !validateMix(mx, (ctx.defaultSteps[c.id] || []).map((s) => s.name), out.hours, out.cellSteps[c.id]).length;
-    if (!mixOk && x.months.some((m) => m.shares)) { warnings.push(`${c.name}: 혼류가 꺼져 있어 달별 모델 비율은 건너뜀`); x.months.forEach((m) => { m.shares = null; }); }
-    for (const e of validatePlan(x, mixOk ? mx : null)) errors.push(`${c.name} 수요 계획: ${e}`);
+    // 혼류를 꺼 두었어도 달별 비율은 그대로 남기고(다시 켜면 씀), 모델 수·합은 검사한다
+    for (const e of validatePlan(x, mixOk || x.months.some((m) => m.shares) ? { ...mx, on: true } : null)) errors.push(`${c.name} 수요 계획: ${e}`);
     out.cellPlan[c.id] = x;
   }
   out.budgetM = num(d.budgetM, 0, 1e6) ? d.budgetM : (errors.push('예산[백만원]은 0~1,000,000이어야 합니다.'), 0);
