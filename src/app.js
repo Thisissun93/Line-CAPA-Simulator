@@ -549,7 +549,7 @@ function runJob(kind, args) {
   }
   if (!worker) {
     // Worker를 못 쓰는 환경: 같은 계산을 화면 스레드에서 실행
-    return Promise.all([import('./linesim.js'), import('./invest.js'), import('./layout.js'), import('./lossjobs.js')]).then(([L, I, Y, J]) => ({ line: L.simulateLine, sweep: L.bufferSweep, invest: I.evaluateOptions, swap: Y.simCompare, lossSample: J.lossSample, lossAnalyze: J.lossAnalyze, convertJob: J.convertJob, rawSample: J.rawSample, afterSample: J.afterSample })[kind](...args));
+    return Promise.all([import('./linesim.js'), import('./invest.js'), import('./layout.js'), import('./lossjobs.js'), import('./sensitivity.js')]).then(([L, I, Y, J, Z]) => ({ sens: Z.physSensitivity, line: L.simulateLine, sweep: L.bufferSweep, invest: I.evaluateOptions, swap: Y.simCompare, lossSample: J.lossSample, lossAnalyze: J.lossAnalyze, convertJob: J.convertJob, rawSample: J.rawSample, afterSample: J.afterSample })[kind](...args));
   }
   return new Promise((resolve, reject) => { const id = ++jobId; pending.set(id, { resolve, reject }); jobStart(id, kind); worker.postMessage({ id, kind, args }); });
 }
@@ -736,7 +736,7 @@ function sensNow(ir) {
   // 물리 가정: 상위 3안 중 지금 1순위(0번)가 그대로인지, 그 안의 회수 기간
   const physRows = phys ? ['가동률', '사이클타임'].map((name) => {
     const cs = phys.filter((c) => c.name === name);
-    const e = (side) => { const c = cs.find((x) => x.side === side); const me = c.rows.find((x) => x.idx === 0); return { v: me.paybackMonths, text: c.text, keep: c.topIdx === 0, to: top3[c.topIdx]?.label, clipped: c.clipped }; };
+    const e = (side) => { const c = cs.find((x) => x.side === side); const me = c.rows.find((x) => x.idx === 0); return { v: me.paybackMonths, text: c.text, keep: !c.noGain && c.topIdx === 0, to: c.noGain ? '투자 불필요' : top3[c.topIdx]?.label, noGain: c.noGain, clipped: c.clipped }; };
     return { label: `${name} ${name === '가동률' ? `±${PHYS.availPp * 100} %p` : `±${PHYS.ctPct * 100} %`}`, lo: e('lo'), hi: e('hi'), phys: true };
   }) : [];
   const econRows = econ.params.map((p) => ({ label: `${p.name} ±${state.sim.sensPct} %`, lo: { v: p.lo.payback, text: `−${state.sim.sensPct} %`, keep: p.lo.keep, to: p.lo.noGain ? '투자 불필요' : p.lo.top.label }, hi: { v: p.hi.payback, text: `+${state.sim.sensPct} %`, keep: p.hi.keep, to: p.hi.noGain ? '투자 불필요' : p.hi.top.label }, p }));
@@ -752,16 +752,16 @@ function sensSection(ir) {
   return `
   <section class="card" aria-label="투자 결정 민감도">
     <div class="head"><h2>투자 결정 민감도 · 가정이 틀려도 1순위가 그대로인가</h2><span class="muted">지표 = 지금 1순위 '${esc(S.econ.top.label)}'의 회수 기간 · 순위 기준은 위 표와 같음(회수 기간 짧은 순)</span></div>
-    <div class="verdict ${S.keep ? 'ok' : 'warn'}" role="status"><strong>${S.keep ? '✓ 1순위 유지' : '⚠ 1순위가 바뀔 수 있음'}</strong> · ${S.keep ? `아래 가정이 모두 ±${state.sim.sensPct} %${S.phys ? `, 가동률 ±${PHYS.availPp * 100} %p, 사이클타임 ±${PHYS.ctPct * 100} %` : ''} 틀려도 '${esc(S.econ.top.label)}'가 1순위입니다.${S.phys ? '' : ' 가동률·사이클타임은 아래 단추로 확인하세요.'}` : `${S.flipRows.map((r) => { const nm = esc(r.label.replace(/ ±.*$/, '')); if (r.p?.flip) return r.p.flip.noGain ? `${nm}가 ${sgnPct(r.p.flip.pct)} ${r.p.flip.pct < 0 ? '이하' : '이상'}이면 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${sgnPct(r.p.flip.pct)}부터 '${esc(r.p.flip.to)}'가 1순위`; const e = [r.lo, r.hi].find((x) => !x.keep); return `${nm} ${esc(e.text)}에서 '${esc(e.to)}'가 1순위`; }).join(' · ')}. 이 가정부터 현장 값으로 확인하세요.`}</div>
+    <div class="verdict ${S.keep ? 'ok' : 'warn'}" role="status"><strong>${S.keep ? '✓ 1순위 유지' : '⚠ 1순위가 바뀔 수 있음'}</strong> · ${S.keep ? `아래 가정이 모두 ±${state.sim.sensPct} %${S.phys ? `, 가동률 ±${PHYS.availPp * 100} %p, 사이클타임 ±${PHYS.ctPct * 100} %` : ''} 틀려도 '${esc(S.econ.top.label)}'가 1순위입니다.${S.phys ? '' : ' 가동률·사이클타임은 아래 단추로 확인하세요.'}` : `${S.flipRows.map((r) => { const nm = esc(r.label.replace(/ ±.*$/, '')); if (r.p?.flip) return r.p.flip.noGain ? `${nm}가 ${sgnPct(r.p.flip.pct)} ${r.p.flip.pct < 0 ? '이하' : '이상'}이면 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${sgnPct(r.p.flip.pct)}부터 '${esc(r.p.flip.to)}'가 1순위`; const e = [r.lo, r.hi].find((x) => !x.keep); return e.noGain ? `${nm} ${esc(e.text)}에서는 어떤 안도 더 팔 수 없어 투자 불필요` : `${nm} ${esc(e.text)}에서 '${esc(e.to)}'가 1순위`; }).join(' · ')}. 이 가정부터 현장 값으로 확인하세요.`}</div>
     <div class="head">
       <label class="f">경제 가정 변화 폭 <select id="sensPct">${[10, 20, 30].map((v) => `<option value="${v}" ${state.sim.sensPct === v ? 'selected' : ''}>±${v} %</option>`).join('')}</select></label>
       <button type="button" class="btn ghost" id="runSens" ${busy || state.simBusy ? 'disabled' : ''}>${busy ? '계산 중…' : S.phys ? '가동률·사이클타임 다시 확인' : `가동률·사이클타임까지 확인 (상위 ${S.top3.length}안 · 시뮬레이션 ${4 * (S.top3.length + 1)}회)`}</button>
       <span class="muted">수요·공헌이익·투자비는 이미 돌린 시뮬레이션 결과로 바로 계산 · 가동률·사이클타임은 처리량이 바뀌어 같은 난수열로 다시 시뮬레이션</span>
     </div>
-    <div class="scroll">${tornado(S.rows, S.econ.top.payback, { unit: '개월' })}</div>
+    <div class="scroll">${tornado(S.rows, S.econ.top.payback, { unit: '개월', title: `투자 결정 민감도 토네이도: 1순위 ${S.econ.top.label}의 회수 기간이 가정마다 바뀌는 폭. ${S.keep ? '모든 가정에서 1순위 유지' : '일부 가정에서 1순위가 바뀜'}` })}</div>
     ${legend([['짧아짐(좋아짐)', '#86efac'], ['길어짐(나빠짐)', '#fdba74'], ['빨강 점 = 이 끝에서 1순위가 바뀜', '#dc2626']])}
     <ul class="flipl">${S.econ.params.map((p) => `<li><strong>${esc(p.name)}</strong>${p.base !== null ? ` <span class="muted">(지금 ${int(p.base)} ${esc(p.unit)})</span>` : ''}: ${flipText(p)}</li>`).join('')}
-      ${S.phys ? S.rows.filter((r) => r.phys).map((r) => `<li><strong>${esc(r.label)}</strong>: ${[r.lo, r.hi].map((e) => `${esc(e.text)} → ${e.keep ? '유지' : `<strong class="bad">'${esc(e.to)}'</strong>`}${e.clipped ? ' <span class="muted">(일부 단계는 계획 정지 몫 한도에서 자름)</span>' : ''}`).join(' · ')}</li>`).join('') : ''}</ul>
+      ${S.phys ? S.rows.filter((r) => r.phys).map((r) => `<li><strong>${esc(r.label)}</strong>: ${[r.lo, r.hi].map((e) => `${esc(e.text)} → ${e.keep ? '유지' : e.noGain ? '<strong class="bad">투자 불필요(어떤 안도 더 팔 수 없음)</strong>' : `<strong class="bad">'${esc(e.to)}'</strong>`}${e.clipped ? ' <span class="muted">(일부 단계는 계획 정지 몫 한도에서 자름)</span>' : ''}`).join(' · ')}</li>`).join('') : ''}</ul>
   </section>`;
 }
 

@@ -60,7 +60,8 @@ export function perturbSteps(rawSteps, { avail = 0, ct = 0 }, hours) {
     let out = { ...s };
     if (avail && s.availability < 1 && s.mttrMin > 0) {
       const max = 1 - (hours > 0 ? (s.plannedH || 0) / hours : 0) - 1e-3; // 이보다 높으면 고장이 없어야 함
-      const v = Math.min(max, Math.max(0.05, s.availability + avail));
+      // 아래쪽은 0이 되지 않게 지금 값의 절반까지만(나쁜 쪽 가정이 좋은 쪽으로 뒤집히면 안 됨)
+      const v = Math.min(max, Math.max(s.availability * 0.5, s.availability + avail));
       if (Math.abs(v - (s.availability + avail)) > 1e-12) clipped = true;
       out.availability = v;
     }
@@ -86,6 +87,7 @@ export function physSensitivity(rawSteps, options, opts, { availPp = 0.02, ctPct
     const { steps, clipped } = perturbSteps(rawSteps, c.cfg, opts.hours);
     const r = evaluateOptions(steps, options, opts);
     const at = (o) => options.indexOf(o);
-    return { id: c.id, name: c.name, side: c.side, text: c.text, clipped, topIdx: at(r.rows[0].option), rows: r.rows.map((x) => ({ idx: at(x.option), label: x.label, paybackMonths: x.paybackMonths, simMean: x.simDelta.mean })) };
+    const noGain = !Number.isFinite(r.rows[0].paybackMonths); // 어떤 안도 이익 없음 → 1순위 없음(투자 불필요)
+    return { id: c.id, name: c.name, side: c.side, text: c.text, clipped, noGain, topIdx: noGain ? -1 : at(r.rows[0].option), rows: r.rows.map((x) => ({ idx: at(x.option), label: x.label, paybackMonths: x.paybackMonths, simMean: x.simDelta.mean })) };
   }, `${c.name} ${c.text} (${i + 1}/${cases.length})`));
 }

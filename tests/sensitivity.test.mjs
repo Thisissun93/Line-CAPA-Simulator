@@ -80,3 +80,24 @@ test('econSensitivity: 수요가 지금 처리량 아래로 내려가면 "다른
   // 수요 한도에 걸려 판매 가능 증가가 같아지면 더 싼 안이 먼저 1순위가 될 수 있다(투자 불필요보다 앞설 수 있음)
   else assert.notEqual(p.flip.to, s.top.label);
 });
+
+test('perturbSteps: 가동률이 아주 낮아도 나쁜 쪽(−)은 지금보다 낮게, 좋은 쪽(+)은 높게(뒤집히지 않음)', () => {
+  const raw = LEGACY_STEPS.map((s) => ({ ...s, availability: 0.02 }));
+  const lo = perturbSteps(raw, { avail: -0.02 }, 300);
+  const hi = perturbSteps(raw, { avail: 0.02 }, 300);
+  lo.steps.forEach((s) => { if (s.mttrMin > 0) assert.ok(s.availability < 0.02 && s.availability > 0); });
+  hi.steps.forEach((s) => { if (s.mttrMin > 0) assert.ok(s.availability > 0.02); });
+  assert.ok(lo.clipped);
+});
+
+test('physSensitivity: 어떤 안도 이익이 없으면(수요 0) 1순위 없이 noGain', () => {
+  const r = physSensitivity(LEGACY_STEPS, OPTS.slice(0, 1), { ...EV, demand: 0 }, { availPp: 0.02, ctPct: 0.05 });
+  assert.ok(r.every((c) => c.noGain && c.topIdx === -1));
+});
+
+test('tornado: 화면 읽기용 role=img와 이름, 이름은 이스케이프', async () => {
+  const { tornado } = await import('../src/charts.js');
+  const svg = tornado([{ label: 'a', lo: { v: 1, text: '−', keep: true }, hi: { v: Infinity, text: '+', keep: false, to: '<b>' } }], 2, { title: '민감도 <x>' });
+  assert.match(svg, /role="img" aria-label="민감도 &lt;x&gt;"/);
+  assert.ok(!svg.includes('<b>'));
+});

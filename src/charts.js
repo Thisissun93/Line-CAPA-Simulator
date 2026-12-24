@@ -247,7 +247,7 @@ export function scatter(pts, { width = 1000, height = 330, xUnit = '', yUnit = '
 
 // 토네이도(민감도). rows = [{ label, lo: { v, text, keep, to? }, hi: { v, text, keep, to? } }] (v = 지표 값, Infinity = 계산 불가)
 // center = 지금 가정의 값. 값이 작을수록 좋은 지표(회수 기간)를 가정해 왼쪽 = 좋아짐. 1순위가 바뀌는 끝은 빨강 점 + '→ 안 이름'.
-export function tornado(rows, center, { unit = '', width = 980, labelW = 190, rightW = 250, rowH = 40, infText = '회수 불가' } = {}) {
+export function tornado(rows, center, { unit = '', width = 980, labelW = 190, rightW = 250, rowH = 40, infText = '회수 불가', title = '민감도 토네이도 차트' } = {}) {
   const fin = rows.flatMap((r) => [r.lo.v, r.hi.v]).concat(center).filter(Number.isFinite);
   const lo = Math.min(...fin); const hi = Math.max(...fin);
   const pad = (hi - lo) * 0.08 || Math.abs(center) * 0.1 || 1;
@@ -272,5 +272,5 @@ export function tornado(rows, center, { unit = '', width = 980, labelW = 190, ri
     parts.push(`<text x="${width - rightW + 22}" y="${m}" dominant-baseline="middle" font-size="12" font-weight="${flips.length ? 700 : 400}" fill="${flips.length ? '#b91c1c' : '#15803d'}">${flips.length ? esc(`${flips.map((e) => e.text).join(' · ')}: → ${flips[0].to || ''}`) : '1순위 유지'}</text>`);
   });
   parts.push(`<text x="${labelW}" y="${H - 4}" font-size="11" fill="#15803d">← 짧아짐(좋아짐)</text><text x="${labelW + plotW}" y="${H - 4}" text-anchor="end" font-size="11" fill="#c2410c">길어짐(나빠짐) →</text>`);
-  return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" font-family="inherit">${parts.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" font-family="inherit" role="img" aria-label="${esc(title)}">${parts.join('')}</svg>`;
 }
