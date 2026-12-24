@@ -62,7 +62,28 @@ function alertBox(msg) {
   $main.querySelector('.head')?.after(box);
 }
 function header(title, extra = '') {
-  return `<header class="head"><h1>${title}</h1><span class="badge">합성 데이터 · DEMO</span>${extra}</header>`;
+  return `<header class="head"><h1>${title}</h1><span class="badge">합성 데이터 · DEMO</span><button type="button" class="btn ghost sm" id="glossBtn" aria-haspopup="dialog">용어 풀이</button>${extra}</header>`;
+}
+// 처음 보는 사람용 용어 풀이(쉬운 말 + 비유)
+const GLOSSARY = [
+  ['CAPA(생산능력)', '한 달에 만들 수 있는 최대 개수[개/월]. 이 앱에서는 품질의 시정·예방 조치(CAPA)가 아니라 capacity를 뜻함', '수도꼭지에서 1시간에 나올 수 있는 물의 양'],
+  ['병목', '라인에서 처리능력이 가장 작은 단계. 라인 전체 생산량은 여기서 정해짐', '병의 가장 좁은 목'],
+  ['CT(사이클타임)', '설비가 1개를 만드는 데 걸리는 시간[s/개]', '계산대 직원이 손님 1명을 처리하는 시간'],
+  ['Takt', '수요를 맞추려면 몇 초에 1개씩 나와야 하는지[s/개] = 가동 시간 ÷ 수요', '버스 배차 간격 목표'],
+  ['가동률', '계획한 시간 중 설비가 실제로 생산한 시간 비율[%]. 고장·계획 정지(PM·모델 교체)로 줄어듦', '영업시간 중 실제로 문을 연 시간'],
+  ['짧은 정지', '몇 초~몇 분 멈췄다 바로 다시 도는 정지. 하나는 짧아도 쌓이면 큼', '신호등에 자주 걸리는 출근길'],
+  ['MTTR / MTBF', 'MTTR = 고장 1건 평균 수리 시간[min/건], MTBF = 고장과 고장 사이 평균 가동 시간[min]', '응급실 대기+치료 시간 / 아프지 않고 지낸 기간'],
+  ['자재 대기 · 배출 대기', '앞 설비가 늦어 일감이 없는 대기 / 뒤 설비가 막혀 내보내지 못하는 대기', '앞차가 안 와서 노는 택시 / 주차장이 꽉 차서 못 나가는 차'],
+  ['SMED', '설비를 세우고 하던 준비 작업을 설비가 도는 동안 미리 하게 바꿔 정지 시간을 줄이는 방법', 'F1 피트스톱: 타이어를 미리 준비해 두고 차가 들어오면 바로 교체'],
+  ['Auto kit', '사람이 손으로 하던 교체·조정을 자동으로 하게 해 주는 장치 묶음', '수동 변속을 자동 변속으로'],
+  ['간트 · 동작 Sequence', '설비 안 동작(이동·흡착·촬영 등)을 시간 막대로 늘어놓은 그림. 겹치는 동작과 기다리는 동작이 보임', '요리 순서표: 물 끓이는 동안 채소 썰기'],
+  ['효율 경계', '같은 돈으로 가장 많이 버는 투자 조합들을 이은 선. 선 아래 조합은 같은 돈으로 더 나은 조합이 있음', '같은 가격대에서 가장 성능 좋은 차들'],
+  ['95 % 신뢰구간', '우연까지 감안했을 때 진짜 값이 있을 법한 범위. 범위가 1(변화 없음)을 넘나들면 아직 판단 어려움', '동전 10번 중 7번 앞면만으로는 조작된 동전이라 단정 못 함'],
+  ['Post-Mortem', '일이 끝난 뒤 원인과 결과를 되짚는 회고', '경기 끝나고 보는 경기 분석 영상'],
+];
+function glossaryHtml() {
+  return `<dialog id="gloss" aria-labelledby="glossT"><div class="head"><h2 id="glossT">용어 풀이</h2><button type="button" class="btn ghost sm" id="glossClose">닫기</button></div>
+    <dl class="gloss">${GLOSSARY.map(([t, d, a]) => `<dt>${esc(t)}</dt><dd>${esc(d)}<span class="muted"> · 비유: ${esc(a)}</span></dd>`).join('')}</dl></dialog>`;
 }
 
 // 동작 분석 화면의 설비 목록: 동작 Sequence가 있는 후보 모두(현행 먼저). 유닛 교체 후보는 패치가 적용된 동작 목록.
@@ -1730,7 +1751,7 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function viewDirty(view) {
   if (view === 'layout') return !sameJson(state.selection, DEFAULT_SELECTION) || Object.keys(state.draft).length > 0 || CELLS.some((c) => state.cellDemand[c.id] !== c.demand || state.cellMargin[c.id] !== c.marginWon) || state.budgetM !== 800 || state.pfOnlyFit;
   if (view === 'line') return state.hours !== HOURS || !sameJson(state.sim, SIM_DEFAULT()) || CELLS.some((c) => !sameJson(state.cellSteps[c.id], defaultCellSteps(c.id, state.selection)));
-  if (view === 'seq') return Object.keys(state.seqEdits).length > 0 || state.equipSel !== state.selection.AOI || state.equips.length !== equipList().length || !!state.autoText || Object.values(state.audit).some(Boolean);
+  if (view === 'seq') return Object.values(state.seqEdits).some((e) => Object.keys(e).length > 0) || state.equipSel !== state.selection.AOI || state.equips.length !== equipList().length || !!state.autoText || Object.values(state.audit).some(Boolean);
   if (view === 'down') { const d = DT_DEFAULT(); return ['csv', 'autoRemainPct', 'lossWonPerHour', 'kitInvestM', 'lineStep'].some((k) => state.dt[k] !== d[k]) || Object.keys(state.dtApplied).length > 0; }
   if (view === 'loss') { const d = LOSS_DEFAULT(); return state.loss.name !== d.name || state.loss.thresholdS !== null || !sameJson(state.loss.ownerOf, d.ownerOf) || !!state.conv.raw || Object.keys(state.logAvail).length > 0; }
   return false;
@@ -1981,7 +2002,72 @@ function renderReport() {
 function render() {
   $tip.hidden = true;
   renderCapa();
+  enhance();
 }
+// 그린 뒤 공통 손보기: 접근성 이름, 휴대폰 차트 폭, 화면 안 바로 가기, 용어 풀이, 주소(#화면) 맞추기
+let routeView = null; // 마지막으로 주소에 적은 화면
+let fromPop = false; // 뒤로·앞으로 가기로 그린 중
+const NARROW = () => window.matchMedia('(max-width: 760px)').matches;
+function enhance() {
+  for (const svg of $main.querySelectorAll('svg')) {
+    if (svg.querySelector('[role="button"]')) svg.setAttribute('role', 'group'); // 버튼을 품은 그림은 묶음(그림 안 버튼 겹침 방지)
+    else if (!svg.getAttribute('role')) svg.setAttribute('role', 'img');
+    if (!svg.getAttribute('aria-label')) {
+      const sec = svg.closest('section, .sumbox, .whypanel, .effbox, .two > div');
+      const h = sec?.querySelector('h2, h3, .sub, strong');
+      svg.setAttribute('aria-label', `${(h?.textContent || '차트').trim().slice(0, 60)} 차트`);
+    }
+    const vb = svg.viewBox?.baseVal;
+    svg.style.minWidth = NARROW() && vb && vb.width > 400 && !svg.closest('header') ? `${Math.round(vb.width * 0.8)}px` : '';
+  }
+  for (const g of $main.querySelectorAll('svg [role="button"]')) { // 보이는 글자를 이름 앞에(음성 명령·화면 읽기 프로그램과 맞춤)
+    const t = [...g.querySelectorAll('text')].map((x) => x.textContent.trim()).filter(Boolean).join(' ');
+    if (t) g.setAttribute('aria-label', `${t} · 누르면 자세히`);
+  }
+  $main.querySelectorAll('nav.toc, .swipehint').forEach((x) => x.remove()); // 다시 부를 때 겹치지 않게
+  // 긴 화면: 위에 '이 화면 바로 가기'
+  const secs = [...$main.querySelectorAll('section.card')].filter((x) => x.querySelector(':scope > .head h2, :scope > h2'));
+  const bar = $main.querySelector('.storybar');
+  if (bar && secs.length >= 4) {
+    secs.forEach((x, i) => { x.id = x.id || `sec-${state.capaView}-${i}`; x.tabIndex = -1; });
+    const nav = document.createElement('nav'); nav.className = 'toc no-print'; nav.setAttribute('aria-label', '이 화면 바로 가기');
+    nav.innerHTML = `<span class="muted">바로 가기</span>${secs.map((x) => `<a href="#${x.id}" data-toc="${x.id}">${esc((x.querySelector('h2').textContent || '').split('·')[0].trim().slice(0, 18))}</a>`).join('')}`;
+    bar.after(nav);
+    nav.querySelectorAll('[data-toc]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); const t = document.getElementById(a.dataset.toc); t.scrollIntoView({ block: 'start' }); t.focus({ preventScroll: true }); }));
+  }
+  if (NARROW() && $main.querySelector('svg')) {
+    const firstWide = [...$main.querySelectorAll('section.card svg')].find((x) => x.style.minWidth);
+    if (firstWide && !$main.querySelector('.swipehint')) { const h = document.createElement('p'); h.className = 'swipehint muted'; h.textContent = '휴대폰: 차트는 옆으로 밀어서 보세요 ↔'; $main.querySelector('.storybar')?.after(h); }
+  }
+  // 용어 풀이
+  if (!document.getElementById('gloss')) document.body.insertAdjacentHTML('beforeend', glossaryHtml());
+  const dlg = document.getElementById('gloss');
+  const gb = $main.querySelector('#glossBtn');
+  if (gb && !gb.dataset.bound) { gb.dataset.bound = '1'; gb.addEventListener('click', () => { if (dlg.open) return; if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); }); }
+  dlg.querySelector('#glossClose').onclick = () => (dlg.close ? dlg.close() : dlg.removeAttribute('open'));
+  // 주소에 화면 이름(#loss 등): 링크 공유·뒤로 가기
+  // 화면이 바뀌었으면(탭·다음 단계·바로 가기 버튼 어느 쪽이든) 기록에 쌓고, 같은 화면 안 변화·처음 열기·뒤로 가기는 바꾸기만
+  const want = state.capaView === 'report' && state.repCell ? `#report=${state.repCell}` : `#${state.capaView}`;
+  if (location.hash !== want) {
+    try { if (routeView && routeView !== state.capaView && !fromPop) history.pushState(null, '', want); else history.replaceState(null, '', want); } catch { /* 주소 못 바꿔도 화면은 유지 */ }
+  }
+  routeView = state.capaView; fromPop = false;
+}
+// 맨 위로(긴 화면)
+const $top = document.createElement('button'); $top.type = 'button'; $top.className = 'totop no-print'; $top.textContent = '↑ 맨 위로'; $top.hidden = true;
+document.body.appendChild($top);
+$top.addEventListener('click', () => { window.scrollTo({ top: 0 }); $main.querySelector('h1')?.focus?.(); });
+window.addEventListener('scroll', () => { $top.hidden = window.scrollY < 900; }, { passive: true });
+window.addEventListener('resize', (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => enhance(), 200); }; })());
 // 공유 링크: #report=L3 → ⑥ 회의 자료의 그 셀 원인 요약을 바로 연다
-(() => { const m = /^#report=([A-Za-z0-9_-]+)$/.exec(location.hash || ''); if (m && CELLS.some((c) => c.id === m[1])) { state.capaView = 'report'; state.repCell = m[1]; } })();
+function fromHash() {
+  const h = location.hash || '';
+  const m = /^#report=([A-Za-z0-9_-]+)$/.exec(h);
+  if (m && CELLS.some((c) => c.id === m[1])) { state.capaView = 'report'; state.repCell = m[1]; return true; }
+  const v = h.slice(1);
+  if (STORY.some((x) => x[0] === v)) { state.capaView = v; return true; }
+  return false;
+}
+fromHash();
+window.addEventListener('popstate', () => { if (fromHash()) { fromPop = true; render(); window.scrollTo({ top: 0 }); } }); // 뒤로·앞으로 가기
 render();
