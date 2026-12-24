@@ -276,3 +276,27 @@ export function tornado(rows, center, { unit = '', width = 980, labelW = 190, ri
   parts.push(`<text x="${labelW}" y="${H - 4}" font-size="11" fill="#15803d">← 짧아짐(좋아짐)</text><text x="${labelW + plotW}" y="${H - 4}" text-anchor="end" font-size="11" fill="#c2410c">길어짐(나빠짐) →</text>`);
   return `<svg viewBox="0 0 ${width} ${H}" style="width:100%;height:auto" font-family="inherit" role="img" aria-label="${esc(title)}">${parts.join('')}</svg>`;
 }
+
+// 구성 바꿔 보기: x = 한 모델의 수요 비율[%], y = 라인 CAPA[개/월]. 점 색 = 그 구성의 병목 단계. 빨강 점선 = 수요, 세로선 = 지금 구성.
+export function mixSweep(pts, { current = null, demand = null, model = '', width = 760, height = 260 } = {}) {
+  if (!pts.length) return '';
+  const L = 70, R = 20, T = 20, B = 46;
+  const ys = pts.map((p) => p.capacity).concat(demand ?? []);
+  const lo = Math.min(...ys) * 0.95; const hi = Math.max(...ys) * 1.04;
+  const X = (x) => L + (x / 100) * (width - L - R);
+  const Y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (height - T - B);
+  const names = [...new Set(pts.map((p) => p.bottleneck))];
+  const COL = ['#1d4ed8', '#c2410c', '#15803d', '#7c3aed', '#be185d'];
+  const col = (n) => COL[names.indexOf(n) % COL.length];
+  const parts = [];
+  for (let k = 0; k <= 4; k++) { const v = lo + ((hi - lo) * k) / 4; parts.push(`<line x1="${L}" x2="${width - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e2e8f0"/><text x="${L - 6}" y="${Y(v)}" text-anchor="end" dominant-baseline="middle" font-size="11" fill="#475569">${esc(n1(v))}</text>`); }
+  for (let x = 0; x <= 100; x += 20) parts.push(`<text x="${X(x)}" y="${height - B + 16}" text-anchor="middle" font-size="11" fill="#475569">${x} %</text>`);
+  parts.push(`<text x="${(L + width - R) / 2}" y="${height - 6}" text-anchor="middle" font-size="11.5" fill="#0f172a">${esc(model)} 수요 비율 [%] (나머지 모델은 지금 비율대로 나눔)</text>`);
+  parts.push(`<text x="12" y="${T - 6}" font-size="11.5" fill="#0f172a">라인 CAPA [개/월]</text>`);
+  if (Number.isFinite(demand)) parts.push(`<line x1="${L}" x2="${width - R}" y1="${Y(demand)}" y2="${Y(demand)}" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 3"/><text x="${width - R}" y="${Y(demand) - 5}" text-anchor="end" font-size="11" fill="#dc2626">수요 ${esc(n1(demand))}</text>`);
+  for (let i = 1; i < pts.length; i++) parts.push(`<line x1="${X(pts[i - 1].x)}" y1="${Y(pts[i - 1].capacity)}" x2="${X(pts[i].x)}" y2="${Y(pts[i].capacity)}" stroke="${col(pts[i].bottleneck)}" stroke-width="2.5"/>`);
+  for (const p of pts) parts.push(`<circle cx="${X(p.x)}" cy="${Y(p.capacity)}" r="3.5" fill="${col(p.bottleneck)}"><title>${esc(model)} ${n1(p.x)} %: ${esc(n1(p.capacity))} 개/월 · 병목 ${esc(p.bottleneck)}</title></circle>`);
+  if (Number.isFinite(current)) parts.push(`<line x1="${X(current)}" x2="${X(current)}" y1="${T}" y2="${height - B}" stroke="#0f172a" stroke-width="1.5"/><text x="${X(current) + 4}" y="${T + 10}" font-size="11" font-weight="700" fill="#0f172a">지금 ${esc(n1(current))} %</text>`);
+  const lg = names.map((n, i) => `<span><i style="background:${COL[i % COL.length]}"></i>병목 = ${esc(n)}</span>`).join('');
+  return `<svg viewBox="0 0 ${width} ${height}" style="width:100%;height:auto" role="img" aria-label="${esc(`${model} 비율에 따른 라인 CAPA와 병목 변화`)}">${parts.join('')}</svg><div class="lgd">${lg}</div>`;
+}

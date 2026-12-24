@@ -5,7 +5,7 @@ import { compareSwap } from './layout.js';
 const MAX_COMBOS = 5000;
 
 // cells = 화면 값이 반영된 셀(demand·marginWon), overridesOf(cellId) = 그 셀 운영 조건
-export function rankCombos({ cells, slots, models, selection, hours, overridesOf = () => ({}) }) {
+export function rankCombos({ cells, slots, models, selection, hours, overridesOf = () => ({}), transformOf = () => (x) => x }) {
   const slotIds = cells.flatMap((c) => c.slots);
   const opts = slotIds.map((sid) => models.filter((m) => m.slot === sid).map((m) => m.id));
   const total = opts.reduce((a, o) => a * Math.max(1, o.length), 1);
@@ -17,7 +17,7 @@ export function rankCombos({ cells, slots, models, selection, hours, overridesOf
     const walk = (i, pick) => {
       if (i === c.slots.length) {
         const after = { ...selection, ...pick };
-        const r = compareSwap({ cell: c, slots, models, before: selection, after, hours, overrides: overridesOf(c.id) });
+        const r = compareSwap({ cell: c, slots, models, before: selection, after, hours, overrides: overridesOf(c.id), transform: transformOf(c.id) });
         list.push({ pick, costM: r.costM, gainWon: r.gainWon, sellGain: r.sellGain, capBefore: r.before.capacity, capAfter: r.after.capacity, bnBefore: r.before.bottleneck, bnAfter: r.after.bottleneck, fitOk: r.checks.every((x) => x.ok), changed: r.changed });
         return;
       }

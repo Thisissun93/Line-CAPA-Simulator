@@ -139,12 +139,13 @@ function summarize(cell, steps, hours) {
 }
 
 // 교체 전·후 비교(정적 계산). 판매 가능 증가는 수요 한도 안에서만 센다.
-export function compareSwap({ cell, slots, models, before, after, hours, overrides = {} }) {
+// transform: 셀 단계를 계산 직전에 바꾸는 함수(혼류 등가 단계 등). 기본은 그대로.
+export function compareSwap({ cell, slots, models, before, after, hours, overrides = {}, transform = (x) => x }) {
   if (!(Number.isFinite(hours) && hours > 0)) throw new Error('월 가동 시간[h/월]은 0보다 커야 합니다.');
   if (!(Number.isFinite(cell.demand) && cell.demand >= 0)) throw new Error('월 수요[개/월]는 0 이상이어야 합니다.');
   if (!(Number.isFinite(cell.marginWon) && cell.marginWon >= 0)) throw new Error('개당 공헌이익[원/개]은 0 이상이어야 합니다.');
-  const sa = cellSteps(cell, slots, models, before, overrides);
-  const sb = cellSteps(cell, slots, models, after, overrides);
+  const sa = transform(cellSteps(cell, slots, models, before, overrides));
+  const sb = transform(cellSteps(cell, slots, models, after, overrides));
   const A = summarize(cell, sa, hours);
   const B = summarize(cell, sb, hours);
   const changed = cell.slots.filter((sid) => before[sid] !== after[sid]);

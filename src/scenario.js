@@ -5,6 +5,7 @@ import { validateSimStep } from './linesim.js';
 import { validateOption } from './invest.js';
 import { lineCapacity } from './capa.js';
 import { parseSequenceCsv } from './sequence.js';
+import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix } from './mix.js';
 
 export const SCENARIO_APP = 'line-capa-simulator';
 export const SCENARIO_VERSION = 1;
@@ -25,7 +26,7 @@ export function makeScenario(data, { name = '', savedAt = new Date().toISOString
 export function cleanScenarioData(d, ctx) {
   const errors = []; const warnings = [];
   if (!isObj(d)) return { errors: ['data 칸이 없습니다.'], warnings, data: null };
-  const known = new Set(['customEquips', 'hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
+  const known = new Set(['cellMix', 'customEquips', 'hours', 'cellSel', 'cellSteps', 'cellDemand', 'cellMargin', 'selection', 'budgetM', 'sim', 'invOpts', 'pfOnlyFit', 'dt', 'dtApplied', 'loss', 'logAvail', 'logAvailAuto', 'seqEdits', 'equipSel', 'seqPipeline']);
   for (const [k] of entries(d)) if (!known.has(k)) warnings.push(`모르는 칸 '${k}'는 건너뜀`);
   const out = {};
   out.hours = num(d.hours, 1, 744) ? d.hours : (errors.push('월 가동 시간[h/월]은 1~744여야 합니다.'), null);
@@ -56,6 +57,18 @@ export function cleanScenarioData(d, ctx) {
     });
     if (num(d.cellDemand?.[c.id], 0, 1e9)) out.cellDemand[c.id] = d.cellDemand[c.id]; else errors.push(`${c.name}: 월 수요[개/월]는 0~1,000,000,000이어야 합니다.`);
     if (num(d.cellMargin?.[c.id], 1e-9, 1e7) ) out.cellMargin[c.id] = d.cellMargin[c.id]; else errors.push(`${c.name}: 개당 공헌이익[원/개]은 0 초과 10,000,000 이하여야 합니다.`);
+  }
+  // 혼류(없으면 단일 제품 · 이전 파일 호환)
+  out.cellMix = {};
+  for (const c of ctx.cells) {
+    const m = d.cellMix?.[c.id];
+    const names = (ctx.defaultSteps[c.id] || []).map((s) => s.name);
+    if (m === undefined) { out.cellMix[c.id] = MIX_DEFAULT(); continue; }
+    const nums = (o) => Object.fromEntries(entries(isObj(o) ? o : {}).filter(([k, v]) => names.includes(k) && typeof v === 'number' && Number.isFinite(v)));
+    if (!isObj(m) || typeof m.on !== 'boolean' || !Array.isArray(m.models) || m.models.length < 1 || m.models.length > MIX_MAX_MODELS || !m.models.every(isObj)) { errors.push(`${c.name}: 제품 구성(혼류) 형식이 맞지 않습니다.`); out.cellMix[c.id] = MIX_DEFAULT(); continue; }
+    const x = { on: m.on, models: m.models.map((md) => ({ name: str(md.name, 30) ? md.name : '', share: md.share, f: nums(md.f) })), setupMin: nums(m.setupMin), changes: m.changes };
+    for (const e of validateMix({ ...x, on: true }, names, out.hours)) errors.push(`${c.name} 혼류: ${e}`);
+    out.cellMix[c.id] = x;
   }
   out.budgetM = num(d.budgetM, 0, 1e6) ? d.budgetM : (errors.push('예산[백만원]은 0~1,000,000이어야 합니다.'), 0);
   const sm = d.sim;

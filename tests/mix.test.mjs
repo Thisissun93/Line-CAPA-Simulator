@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MIX_DEFAULT, validateMix, applyMix, onlyModel, mixDetail, shareSweep, sampleMix } from '../src/mix.js';
+import { lineCapacity } from '../src/capa.js';
+import { compareSwap } from '../src/layout.js';
+import { rankCombos } from '../src/portfolio.js';
+import { CELLS, SLOTS, MODELS, DEFAULT_SELECTION, HOURS } from '../src/presets.js';
+import { cellSteps } from '../src/layout.js';
+import { simulateLine } from '../src/linesim.js';
+
+const cell = CELLS.find((c) => c.id === 'L3');
+const ST = cellSteps(cell, SLOTS, MODELS, DEFAULT_SELECTION);
+const NAMES = ST.map((s) => s.name);
+
+test('혼류를 끄거나 모델 1개·배수 1·전환 0이면 단계가 그대로(회귀)', () => {
+  assert.equal(applyMix(ST, MIX_DEFAULT(), HOURS), ST);
+  const one = { on: true, models: [{ name: '모델 A', share: 100, f: {} }], setupMin: {}, changes: 0 };
+  assert.deepEqual(applyMix(ST, one, HOURS), ST);
+  assert.equal(lineCapacity(applyMix(ST, one, HOURS), HOURS, cell.demand).capacity, lineCapacity(ST, HOURS, cell.demand).capacity);
+});
+
+test('등가 CT = 기준 CT × Σ 비율 × 배수, 전환은 계획 정지로 더하고 가동률은 (1 − p − c) ÷ (1 − p)배', () => {
+  const mx = sampleMix(NAMES);
+  const E = applyMix(ST, mx, HOURS);
+  E.forEach((s, i) => {
+    const f = mx.models.reduce((a, m) => a + (m.share / 100) * (m.f[NAMES[i]] ?? 1), 0);
+    assert.ok(Math.abs(s.ctMin - ST[i].ctMin * f) < 1e-12);
+    const coH = (mx.setupMin[NAMES[i]] * mx.changes) / 60;
+    assert.ok(Math.abs(s.plannedH - (ST[i].plannedH + coH)) < 1e-12);
+    assert.equal(s.plannedPerMonth, ST[i].plannedPerMonth + mx.changes);
+    const p = ST[i].plannedH / HOURS; const c = coH / HOURS;
+    assert.ok(Math.abs(s.availability - ST[i].availability * (1 - p - c) / (1 - p)) < 1e-12);
+  });
+  assert.deepEqual(ST, cellSteps(cell, SLOTS, MODELS, DEFAULT_SELECTION)); // 원본 불변
+});
+
+test('예시 3모델: 단일 제품 병목(AOI)과 혼류 병목이 다르고, 모델 단독 병목도 다르다', () => {
+  const mx = sampleMix(NAMES);
+  const D = mixDetail(ST, mx, HOURS, cell.demand);
+  assert.notEqual(D.bottleneck, lineCapacity(ST, HOURS, cell.demand).bottleneck);
+  assert.ok(D.bnChange);
+  assert.ok(Math.abs(D.models.reduce((a, m) => a + m.output, 0) - D.capacity) < 1e-6); // 모델별 생산 합 = 혼류 CAPA
+  assert.equal(D.models[0].soloCapacity, lineCapacity(onlyModel(ST, mx.models[0]), HOURS, cell.demand).capacity);
+});
+
+test('shareSweep: 0~100 %에서 비율 합 100 %, 지금 비율 점은 mixDetail과 같다', () => {
+  const mx = sampleMix(NAMES);
+  const pts = shareSweep(ST, mx, HOURS, cell.demand, 1, 11); // 모델 B 0, 10, …, 100 %
+  assert.equal(pts.length, 11);
+  const at30 = pts.find((p) => p.x === 30);
+  assert.ok(Math.abs(at30.capacity - mixDetail(ST, mx, HOURS, cell.demand).capacity) < 1e-6);
+  assert.ok(new Set(pts.map((p) => p.bottleneck)).size >= 2); // 구성에 따라 병목 이동
+});
+
+test('validateMix: 비율 합·배수·전환 시간 한도', () => {
+  const ok = sampleMix(NAMES);
+  assert.deepEqual(validateMix(ok, NAMES, HOURS), []);
+  assert.ok(validateMix({ ...ok, models: ok.models.map((m, i) => ({ ...m, share: i ? m.share : 50 })) }, NAMES, HOURS).some((e) => e.includes('비율 합')));
+  assert.ok(validateMix({ ...ok, models: [{ ...ok.models[0], f: { [NAMES[0]]: 0 } }, ...ok.models.slice(1)] }, NAMES, HOURS).some((e) => e.includes('CT 배수')));
+  assert.ok(validateMix({ ...ok, changes: 1000, setupMin: { [NAMES[0]]: 60 } }, NAMES, HOURS).some((e) => e.includes('월 가동 시간')));
+  assert.ok(validateMix({ ...ok, models: [...ok.models, { name: '모델 A', share: 0, f: {} }] }, NAMES, HOURS).some((e) => e.includes('겹칩니다')));
+  const bad = { ...ok, models: [{ ...ok.models[0], share: 10 }] };
+  assert.equal(applyMix(ST, bad, HOURS), ST); // 틀린 입력은 반영하지 않음
+});
+
+test('compareSwap·rankCombos에 혼류 transform을 주면 같은 등가 단계로 계산한다', () => {
+  const mx = sampleMix(NAMES);
+  const tf = (st) => applyMix(st, mx, HOURS);
+  const live = { ...cell };
+  const r = compareSwap({ cell: live, slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after: DEFAULT_SELECTION, hours: HOURS, transform: tf });
+  assert.equal(r.before.capacity, lineCapacity(tf(ST), HOURS, cell.demand).capacity);
+  const P = rankCombos({ cells: [live], slots: SLOTS, models: MODELS, selection: DEFAULT_SELECTION, hours: HOURS, transformOf: () => tf });
+  const P0 = rankCombos({ cells: [live], slots: SLOTS, models: MODELS, selection: DEFAULT_SELECTION, hours: HOURS });
+  // 조합마다 셀 CAPA는 그 조합을 등가 단계로 계산한 값과 같아야 한다
+  for (const x of P) {
+    const after = { ...DEFAULT_SELECTION, ...x.pick };
+    const one = compareSwap({ cell: live, slots: SLOTS, models: MODELS, before: DEFAULT_SELECTION, after, hours: HOURS, transform: tf });
+    assert.ok(Math.abs(x.gainWon - one.gainWon) < 1e-6);
+  }
+  assert.ok(P.some((x, i) => Math.abs(x.gainWon - P0[i].gainWon) > 1)); // 혼류가 투자 이익을 바꾼다
+});
+
+test('전환 정지는 시뮬레이션에서도 계획 정지로 돈다(가동 시간이 준다)', () => {
+  const one = { on: true, models: [{ name: '모델 A', share: 100, f: {} }], setupMin: { [NAMES[2]]: 60 }, changes: 30 };
+  const a = simulateLine(ST, { hours: 200, warmupHours: 24, reps: 2, seed: 3 });
+  const b = simulateLine(applyMix(ST, one, 200), { hours: 200, warmupHours: 24, reps: 2, seed: 3 });
+  assert.ok(b.throughput.mean < a.throughput.mean);
+});
+
+test('mixDetail 실효 시간: 월 가동 시간 × 3600 ÷ 가장 긴 실효 시간 = 혼류 CAPA, 가장 긴 단계 = 병목', () => {
+  const D = mixDetail(ST, sampleMix(NAMES), HOURS, cell.demand);
+  const top = D.load.reduce((a, r) => (r.totalS > a.totalS ? r : a));
+  assert.equal(top.name, D.bottleneck);
+  assert.ok(Math.abs((HOURS * 3600) / top.totalS - D.capacity) < 1e-6);
+  assert.ok(Math.abs(D.taktS - (HOURS * 3600) / cell.demand) < 1e-9);
+});

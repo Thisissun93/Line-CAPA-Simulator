@@ -4,6 +4,7 @@ import { withSimDefaults, validateSim, lossWaterfall } from './linesim.js';
 import { parseDowntimeCsv, analyzeDowntime, autoKitPayback, DT_CATEGORIES } from './downtime.js';
 import { OPTION_TYPES, machineCost, defaultOptions, validateOption } from './invest.js';
 import { econSensitivity } from './sensitivity.js';
+import { MIX_DEFAULT, MIX_MAX_MODELS, validateMix, applyMix, mixDetail, shareSweep, sampleMix, factorOf } from './mix.js';
 import { makeScenario, parseScenario, cleanScenarioData, compareScenarios, SCENARIO_MAX_BYTES } from './scenario.js';
 import { parseSequenceCsv, analyzeSequence, improvementEffect, resOf, validateRecord, parseKnowledge, recordId, MAX_RECORDS, designChecks, filterRecords, STEP_TYPES, recommend, buildPrompt } from './sequence.js';
 import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_RECORDS, SAMPLE_DT, SEQ_AOI_A, LOG_MACHINES, LOG_LINE, PROC_ALARMS } from './presets.js';
@@ -12,7 +13,7 @@ import { etaS } from './progress.js';
 import { compareEffect, AGENDA_KEY, AGENDA_OWNERS, PROCESS, makeItem, addItem, parseAgenda, agendaText, agendaCsv, stagesOf, progressOf, isDone, moveStage, changeType, daysLeft, whyShort } from './report.js';
 import { innerImprovedCt, cellSteps, compareSwap, modelCt, modelSteps, findModel, flowCt, timerCtEffect, timerItemEffects } from './layout.js';
 import { runShare, stopSummary, effectMetrics, LOSS_BUCKETS, OWNERS, MTTR_SEGMENTS, LOG_HEAD, EVENTS, groupOwners } from './statelog.js';
-import { tornado, hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
+import { tornado, mixSweep, hbars, beforeAfter, histogram, heatmap, hourStrip, legend, stateTimeline, timerBars, columns, scatter, TL_COLOR, TL_LABEL } from './charts.js';
 import { rankCombos, bestWithin } from './portfolio.js';
 import { RAW_HEAD, CONVERT_DEFAULTS } from './convert.js';
 const RAW_NAMES_UI = Object.fromEntries(LOG_MACHINES.map((m, i) => [m.eq, `${m.slot}-0${i + 1}`])); // lossjobs.RAW_NAMES와 같은 규칙(시연 원본 자동 연결)
@@ -107,6 +108,8 @@ const state = {
   cellSteps: Object.fromEntries(CELLS.map((c) => [c.id, defaultCellSteps(c.id)])),
   cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])),
   cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
+  cellMix: Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])), // 혼류(여러 모델) 입력 · 끄면 단일 제품
+  mixView: 'all', // 혼류 카드: 'all' = 종합, 숫자 = 모델 위치
   selection: { ...DEFAULT_SELECTION }, // 지금 설치된(적용한) 설비
   swapSlot: 'AOI', // 교체를 검토할 자리
   draft: {}, // 변경안 { [자리]: 후보 id } · 적용 전
@@ -154,6 +157,10 @@ const state = {
 Object.defineProperty(state, 'steps', { get() { return state.cellSteps[state.cellSel]; }, set(v) { state.cellSteps[state.cellSel] = v; } });
 Object.defineProperty(state, 'demand', { get() { return state.cellDemand[state.cellSel]; }, set(v) { state.cellDemand[state.cellSel] = v; } });
 const curCell = () => cellOf(state.cellSel);
+// 계산에 쓰는 단계 = 화면 입력 단계에 혼류(가중 평균 CT + 모델 전환 정지)를 반영한 등가 단계. 혼류를 끄면 입력 단계 그대로.
+const effSteps = (cellId) => applyMix(state.cellSteps[cellId], state.cellMix[cellId], state.hours);
+const calcSteps = () => effSteps(state.cellSel);
+const mixTf = (cellId) => (st) => applyMix(st, state.cellMix[cellId], state.hours);
 // 셀 수요·이익은 화면 입력값을 쓴다
 const cellLive = (c) => ({ ...c, demand: state.cellDemand[c.id], marginWon: state.cellMargin[c.id] });
 
@@ -299,7 +306,7 @@ function cmpBlock(cmp, cell) {
 // 공장 전체 투자 우선순위: 예산 안에서 월 이익 증가가 큰 조합(지금 설치 기준, 화면 수요·이익·운영 조건 반영)
 function portfolioHtml() {
   let combos;
-  try { combos = rankCombos({ cells: CELLS.map((c) => cellLive(c)), slots: SLOTS, models: MODELS, selection: state.selection, hours: state.hours, overridesOf: overridesFor }); } catch (e) { return `<section class="card"><ul class="errors"><li>${esc(e.message)}</li></ul></section>`; }
+  try { combos = rankCombos({ cells: CELLS.map((c) => cellLive(c)), slots: SLOTS, models: MODELS, selection: state.selection, hours: state.hours, overridesOf: overridesFor, transformOf: mixTf }); } catch (e) { return `<section class="card"><ul class="errors"><li>${esc(e.message)}</li></ul></section>`; }
   state._combos = combos;
   const top = bestWithin(combos, state.budgetM, { limit: 5, requireFit: state.pfOnlyFit });
   const name = (x) => x.changed.map((k) => `${SLOTS[k].stepName} → ${findModel(MODELS, x.pick[k]).name.split('(')[0].trim()}`).join(' + ');
@@ -323,7 +330,7 @@ function portfolioHtml() {
 function renderLayout() {
   const sums = {};
   for (const c of CELLS) {
-    try { sums[c.id] = compareSwap({ cell: cellLive(c), slots: SLOTS, models: MODELS, before: state.selection, after: state.selection, hours: state.hours, overrides: overridesFor(c.id) }).before; } catch { sums[c.id] = null; }
+    try { sums[c.id] = compareSwap({ cell: cellLive(c), slots: SLOTS, models: MODELS, before: state.selection, after: state.selection, hours: state.hours, overrides: overridesFor(c.id), transform: mixTf(c.id) }).before; } catch { sums[c.id] = null; }
   }
   const after = draftSel();
   const changed = draftChanged();
@@ -346,7 +353,7 @@ function renderLayout() {
   const cmps = {};
   const errs = [];
   for (const h of hit) {
-    try { cmps[h] = compareSwap({ cell: cellLive(cellOf(h)), slots: SLOTS, models: MODELS, before: state.selection, after, hours: state.hours, overrides: overridesFor(h) }); } catch (e) { errs.push(e.message); }
+    try { cmps[h] = compareSwap({ cell: cellLive(cellOf(h)), slots: SLOTS, models: MODELS, before: state.selection, after, hours: state.hours, overrides: overridesFor(h), transform: mixTf(h) }); } catch (e) { errs.push(e.message); }
   }
   const cmp = cmps[cid] || null;
   if (cmp) state._swapArgs = { key: JSON.stringify([cmp.stepsBefore, cmp.stepsAfter, state.hours, state.sim.reps, state.sim.warmupHours]), a: cmp.stepsBefore, b: cmp.stepsAfter };
@@ -462,11 +469,12 @@ function renderCapa() {
   if (errs.length) {
     body = `<ul class="errors" role="alert">${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`;
   } else {
-    const res = lineCapacity(state.steps, state.hours, state.demand);
+    const CS = calcSteps();
+    const res = lineCapacity(CS, state.hours, state.demand);
     const bnName = res.bottleneck;
-    const bnStep = state.steps.find((s) => s.name === bnName);
-    const sA = scenario(state.steps, state.hours, state.demand, bnName, { reworkRate: Math.max(0, bnStep.reworkRate - 0.028) });
-    const sB = scenario(state.steps, state.hours, state.demand, bnName, { machines: bnStep.machines + 1 });
+    const bnStep = CS.find((s) => s.name === bnName);
+    const sA = scenario(CS, state.hours, state.demand, bnName, { reworkRate: Math.max(0, bnStep.reworkRate - 0.028) });
+    const sB = scenario(CS, state.hours, state.demand, bnName, { machines: bnStep.machines + 1 });
     const scen = scenarioSim();
     const dyn = (k) => {
       if (!scen) return '<span class="muted">시뮬레이션: 아래 \'시뮬레이션 실행\' 후 표시</span>';
@@ -516,6 +524,7 @@ function renderCapa() {
     </tbody></table></div>
     <span class="muted">가동률 = 실가동 시간 ÷ 계획 가동 시간 · 재작업률 = 재작업 수 ÷ 투입 수 · 입력을 바꾸면 바로 다시 계산합니다.</span>
   </section>
+  ${mixSection()}
   ${body}
   ${nextStep('line')}`;
   $main.querySelectorAll('input[data-k]').forEach((el) => el.addEventListener('change', () => {
@@ -603,7 +612,7 @@ function drawProg() {
   const wait = list.length - 1;
   $prog.querySelector('.pt-s').textContent = [j.label, `${f1(el)} s 지남`, eta !== null ? `약 ${Math.max(1, Math.round(eta))} s 남음` : '남은 시간 계산 중', wait ? `뒤에 ${wait}건 대기` : ''].filter(Boolean).join(' · ');
 }
-const simKey = () => JSON.stringify([state.steps, state.hours, state.sim.warmupHours, state.sim.reps]);
+const simKey = () => JSON.stringify([calcSteps(), state.hours, state.sim.warmupHours, state.sim.reps]); // 혼류를 바꾸면 결과도 다시
 const SIM_COLS = [['cv', 'CT 변동계수 CV [-]', 0.05], ['mttrMin', 'MTTR [min]', 5], ['plannedH', '계획 정지 [h/월·대]', 1], ['plannedPerMonth', '계획 정지 횟수 [회/월]', 1], ['idealCtMin', '이상 CT [min/개·대]', 0.1], ['buffer', '앞 버퍼 [개]', 1], ['batch', '배치 크기 [개]', 1]];
 const STACK = [['busy', '가공', '#1d4ed8'], ['down', '고장', '#c2410c'], ['blocked', '배출 대기(뒤 공정 꽉 참)', '#7c3aed'], ['starved', '자재 대기(앞 공정 지연)', '#cbd5e1']]; // 흰 글자 대비 4.5:1 이상
 
@@ -634,8 +643,58 @@ function lineChart(rows, demand) {
   </svg>`;
 }
 
+// ---------- 혼류(여러 모델) ----------
+function mixTag() { const m = state.cellMix[state.cellSel]; return m?.on && !validateMix(m, state.steps.map((x) => x.name), state.hours).length ? `<span class="muted">혼류 ${m.models.length}모델 · </span>` : ''; }
+const MIX_COL = ['#1d4ed8', '#c2410c', '#15803d', '#7c3aed'];
+function mixSection() {
+  const mx = state.cellMix[state.cellSel];
+  const base = state.steps; const names = base.map((x) => x.name);
+  const errs = validateMix(mx, names, state.hours);
+  const head = `<div class="head"><h2>제품 구성(혼류) · 여러 모델을 섞어 만들면</h2><span class="muted">모델별 CT 배수(기준 = 위 입력 1.0) · 월 수요 비율 · 모델 전환 정지를 넣으면 ①~⑥ 모든 계산이 '등가 단일 제품'으로 바뀜</span>
+    <div class="controls"><label class="f"><input type="checkbox" id="mixOn" ${mx.on ? 'checked' : ''}> 혼류 계산</label><button type="button" class="btn ghost" id="mixSample">예시 3모델 채우기</button></div></div>`;
+  if (!mx.on) return `<section class="card" aria-label="제품 구성 혼류">${head}<p class="muted" style="margin:0">지금은 단일 제품으로 계산합니다. '예시 3모델 채우기'로 모델 구성에 따라 병목이 어떻게 바뀌는지 볼 수 있습니다.</p></section>`;
+  const inputs = `<div class="scroll"><table><thead><tr><th>모델</th><th>수요 비율 [%]</th>${names.map((n) => `<th>${esc(n)} CT 배수</th>`).join('')}<th><span class="sr-only">삭제</span></th></tr></thead><tbody>
+    ${mx.models.map((m, i) => `<tr><td><span class="dot" style="background:${MIX_COL[i]}"></span><input type="text" class="cap-in" data-mn="${i}" maxlength="30" value="${esc(m.name)}" aria-label="모델 ${i + 1} 이름"></td>
+      <td><input type="number" class="cap-in" data-ms="${i}" min="0" max="100" step="5" value="${m.share}" aria-label="${esc(m.name)} 수요 비율 [%]"></td>
+      ${names.map((n, j) => `<td><input type="number" class="cap-in" data-mf="${i}" data-sj="${j}" min="0.1" max="10" step="0.05" value="${factorOf(m, n)}" aria-label="${esc(m.name)} ${esc(n)} CT 배수"></td>`).join('')}
+      <td>${mx.models.length > 1 ? `<button type="button" class="btn ghost" data-mdel="${i}" aria-label="${esc(m.name)} 삭제">삭제</button>` : ''}</td></tr>`).join('')}
+    <tr><td><strong>모델 전환</strong></td><td><label class="f">횟수 [회/월] <input type="number" class="cap-in" id="mixChg" min="0" max="1000" step="1" value="${mx.changes}"></label></td>
+      ${names.map((n, j) => `<td><label class="f">전환 시간 [min/회] <input type="number" class="cap-in" data-mset="${j}" min="0" max="1440" step="5" value="${mx.setupMin?.[n] ?? 0}" aria-label="${esc(n)} 전환 시간 [min/회]"></label></td>`).join('')}<td></td></tr>
+    </tbody></table></div>
+    <div class="head"><button type="button" class="btn ghost" id="mixAdd" ${mx.models.length >= MIX_MAX_MODELS ? 'disabled' : ''}>모델 추가</button><span class="muted">등가 CT = 기준 CT × Σ 비율 × 배수 · 전환 정지[h/월·대] = 전환 시간 × 횟수 ÷ 60(계획 정지로 더함 · 설비마다 전환한다고 봄) · 가동률에 이미 모델 교체 시간이 들어 있으면 전환 시간을 0으로</span></div>`;
+  if (errs.length) return `<section class="card" aria-label="제품 구성 혼류">${head}${inputs}<ul class="errors" role="alert">${errs.map((e) => `<li>${esc(e)}</li>`).join('')}<li>입력이 맞을 때까지 혼류를 반영하지 않고 단일 제품으로 계산합니다.</li></ul></section>`;
+  const D = mixDetail(base, mx, state.hours, state.demand);
+  const single = lineCapacity(base, state.hours, state.demand);
+  const v = state.mixView === 'all' || !mx.models[state.mixView] ? 'all' : Number(state.mixView);
+  const tabs = `<div class="seg" role="group" aria-label="혼류 보기">${['all', ...mx.models.map((_, i) => i)].map((k) => `<button type="button" class="${k === v ? 'on' : ''}" data-mixv="${k}" aria-pressed="${k === v}">${k === 'all' ? '종합' : esc(mx.models[k].name)}</button>`).join('')}</div>`;
+  let view;
+  if (v === 'all') {
+    view = `<div class="kpis">${kpi('혼류 CAPA [개/월]', int(D.capacity), `단일 제품(배수 1.0) ${int(single.capacity)} 개/월 대비 ${D.capacity >= single.capacity ? '+' : '−'}${int(Math.abs(D.capacity - single.capacity))}`, D.capacity < state.demand)}
+      ${kpi('혼류 병목', esc(D.bottleneck), D.bottleneck !== single.bottleneck ? `<strong class="bad">단일 제품일 때는 ${esc(single.bottleneck)}</strong>` : '단일 제품과 같음', D.bottleneck !== single.bottleneck)}
+      ${kpi('수요 대비 [개/월]', `${D.capacity >= state.demand ? '+' : '−'}${int(Math.abs(D.capacity - state.demand))}`, `수요 ${int(state.demand)} 개/월`, D.capacity < state.demand)}</div>
+      ${D.bnChange ? `<p class="verdict warn" role="status"><strong>⚠ 모델 구성에 따라 병목이 바뀝니다</strong> · ${D.models.filter((m) => m.share > 0).map((m) => `${esc(m.name)}만 만들면 ${esc(m.soloBottleneck)}`).join(' · ')} → 지금 구성에서는 ${esc(D.bottleneck)}. 설비 투자 전에 앞으로의 구성 비율부터 확인하세요.</p>` : ''}
+      <h3 class="sub">모델별 수요 vs 혼류 생산 [개/월]</h3>
+      <div class="scroll">${beforeAfter(D.models.map((m) => ({ label: m.name, a: m.demand, b: m.output, hi: m.output < m.demand })), { unit: '개/월', aText: '수요', bText: '생산', labelW: 100, title: '모델별 수요 대 혼류 생산' })}</div>
+      <h3 class="sub">단계별 실효 시간 중 모델 몫 [s/개] · 가장 긴 단계 = 혼류 병목 · Takt보다 길면 수요 미달</h3>
+      <div class="scroll">${hbars(D.load.map((r) => ({ label: `${r.name}${r.name === D.bottleneck ? ' · 병목' : ''}`, segs: r.parts.map((x, i) => ({ v: x.v, color: MIX_COL[i], name: x.name })) })), { unit: 's/개', labelW: 170, refLine: D.taktS ? { v: D.taktS, label: `Takt ${f1(D.taktS)} s/개` } : null })}</div>
+      ${legend(mx.models.map((m, i) => [m.name, MIX_COL[i]]))}
+      <p class="muted" style="margin:0">실효 시간 = CT × (1 + 재작업률) ÷ (가동률 × 설비 대수) · 가동률은 모델 전환 정지를 뺀 값 · 모델별 WIP·리드타임은 아직 계산하지 않습니다(등가 단일 제품 시뮬레이션).</p>`;
+  } else {
+    const m = D.models[v];
+    const pts = shareSweep(base, mx, state.hours, state.demand, v, 21);
+    const best = pts.reduce((a, p) => (p.capacity > a.capacity ? p : a), pts[0]);
+    view = `<div class="kpis">${kpi(`${esc(m.name)}만 만들면 CAPA [개/월]`, int(m.soloCapacity), `병목 ${esc(m.soloBottleneck)}`, m.soloCapacity < state.demand)}
+      ${kpi('혼류 중 생산 [개/월]', int(m.output), `수요 ${int(m.demand)} 개/월(${f1(m.share)} %)`, m.output < m.demand)}
+      ${kpi('CAPA가 가장 큰 비율', `${f1(best.x)} %`, `${int(best.capacity)} 개/월 · 병목 ${esc(best.bottleneck)}`)}</div>
+      <h3 class="sub">${esc(m.name)} 비율을 바꾸면 라인 CAPA와 병목이 어떻게 바뀌나</h3>
+      <div class="scroll">${mixSweep(pts, { current: m.share, demand: state.demand, model: m.name })}</div>
+      <p class="muted" style="margin:0">색이 바뀌는 지점 = 병목 단계가 바뀌는 구성 · 영업·생산관리와 앞으로의 구성 비율을 맞출 때 씁니다.</p>`;
+  }
+  return `<section class="card" aria-label="제품 구성 혼류">${head}${inputs}${tabs}${view}</section>`;
+}
+
 function simSection(staticRes) {
-  const steps = state.steps;
+  const steps = calcSteps();
   const simErrs = validateSim(steps, { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps });
   const key = simKey();
   const sr = state.simRes && state.simRes.key === key ? state.simRes.res : null;
@@ -701,7 +760,7 @@ function simSection(staticRes) {
 }
 
 function investSection(sr, names) {
-  if (!state.invOpts) { state.invOpts = defaultOptions(state.steps, sr); state.invOptsEdited = false; } // 추천안(시뮬레이션마다 다시 만듦)
+  if (!state.invOpts) { state.invOpts = defaultOptions(calcSteps(), sr); state.invOptsEdited = false; } // 추천안(시뮬레이션마다 다시 만듦)
   const opts = state.invOpts;
   const errs = opts.flatMap((o) => validateOption(o, names));
   if (!(state.cellMargin[state.cellSel] > 0)) errs.push('개당 공헌이익[원/개]은 0보다 커야 합니다.');
@@ -785,7 +844,19 @@ function bindSim() {
     render();
     runJob(kind, args).then((r) => { state.simBusy = ''; done(r); render(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   };
-  const simArgs = () => [state.steps, { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps }];
+  const MX = () => state.cellMix[state.cellSel];
+  const nm = () => state.steps.map((x) => x.name);
+  $main.querySelector('#mixOn')?.addEventListener('change', (e) => { MX().on = e.target.checked; render(); });
+  $main.querySelector('#mixSample')?.addEventListener('click', () => { state.cellMix[state.cellSel] = sampleMix(nm()); state.mixView = 'all'; render(); });
+  $main.querySelector('#mixAdd')?.addEventListener('click', () => { const m = MX(); if (m.models.length >= MIX_MAX_MODELS) return; let k = m.models.length; while (m.models.some((x) => x.name === `모델 ${String.fromCharCode(65 + k)}`)) k++; m.models.push({ name: `모델 ${String.fromCharCode(65 + k)}`, share: 0, f: {} }); render(); });
+  $main.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', () => { MX().models.splice(Number(b.dataset.mdel), 1); state.mixView = 'all'; render(); }));
+  $main.querySelectorAll('[data-mn]').forEach((el) => el.addEventListener('change', () => { MX().models[Number(el.dataset.mn)].name = el.value.trim(); render(); }));
+  $main.querySelectorAll('[data-ms]').forEach((el) => el.addEventListener('change', () => { MX().models[Number(el.dataset.ms)].share = Number(el.value); render(); }));
+  $main.querySelectorAll('[data-mf]').forEach((el) => el.addEventListener('change', () => { const m = MX().models[Number(el.dataset.mf)]; m.f = { ...m.f, [nm()[Number(el.dataset.sj)]]: Number(el.value) }; render(); }));
+  $main.querySelectorAll('[data-mset]').forEach((el) => el.addEventListener('change', () => { const m = MX(); m.setupMin = { ...m.setupMin, [nm()[Number(el.dataset.mset)]]: Number(el.value) }; render(); }));
+  $main.querySelector('#mixChg')?.addEventListener('change', (e) => { MX().changes = Number(e.target.value); render(); });
+  $main.querySelectorAll('[data-mixv]').forEach((b) => b.addEventListener('click', () => { state.mixView = b.dataset.mixv === 'all' ? 'all' : Number(b.dataset.mixv); render(); }));
+  const simArgs = () => [calcSteps(), { hours: state.hours, warmupHours: state.sim.warmupHours, reps: state.sim.reps }];
   $main.querySelectorAll('input[data-sk]').forEach((el) => el.addEventListener('change', () => { state.steps[Number(el.dataset.si)][el.dataset.sk] = Number(el.value); render(); }));
   $main.querySelector('#simWarm')?.addEventListener('change', (e) => { state.sim.warmupHours = Number(e.target.value); render(); });
   $main.querySelector('#simReps')?.addEventListener('change', (e) => { state.sim.reps = Number(e.target.value); render(); });
@@ -797,7 +868,7 @@ function bindSim() {
     runJob('line', simArgs()).then((res) => { state.simRes = { key, res }; if (!state.invOptsEdited) state.invOpts = null; /* 손으로 고친(또는 시나리오로 불러온) 개선안은 지키고, 추천안만 새 결과로 */ state.simBusy = ''; runScenarios(); }).catch((err) => { state.simBusy = ''; state.simErr = err.message; render(); });
   });
   $main.querySelector('#wfStep')?.addEventListener('change', (e) => { state.wfStep = e.target.value.replace(/ \(동적 병목\)$/, ''); render(); });
-  $main.querySelector('#runSweep')?.addEventListener('click', () => { const key = simKey(); go('sweep', [state.steps, [1, 2, 5, 10, 20, 50], { hours: state.hours, warmupHours: state.sim.warmupHours, reps: 3 }], (rows) => { state.sweepRes = { key, rows }; }); });
+  $main.querySelector('#runSweep')?.addEventListener('click', () => { const key = simKey(); go('sweep', [calcSteps(), [1, 2, 5, 10, 20, 50], { hours: state.hours, warmupHours: state.sim.warmupHours, reps: 3 }], (rows) => { state.sweepRes = { key, rows }; }); });
   $main.querySelector('#margin')?.addEventListener('change', (e) => { state.cellMargin[state.cellSel] = Number(e.target.value); render(); });
   $main.querySelectorAll('[data-ok]').forEach((el) => el.addEventListener('change', () => {
     const o = state.invOpts[Number(el.dataset.ok)]; state.invOptsEdited = true;
@@ -814,18 +885,19 @@ function bindSim() {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
     const ir = state.invRes?.key === key ? state.invRes.res : null; if (!ir) return;
     const top = ir.rows.slice(0, 3).map((r) => r.option);
-    go('sens', [state.steps, top, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }, PHYS], (res) => { state.sensRes = { key, res }; });
+    go('sens', [calcSteps(), top, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }, PHYS], (res) => { state.sensRes = { key, res }; });
   });
   $main.querySelector('#runInv')?.addEventListener('click', () => {
     const key = JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]);
-    go('invest', [state.steps, state.invOpts, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }], (res) => { state.invRes = { key, res }; });
+    go('invest', [calcSteps(), state.invOpts, { hours: state.hours, demand: state.demand, marginWon: state.cellMargin[state.cellSel], reps: state.sim.reps, warmupHours: state.sim.warmupHours }], (res) => { state.invRes = { key, res }; });
   });
 }
 
 // 시나리오 A·B를 기준안과 같은 난수열로 시뮬레이션(정적 카드 옆에 동적 결과를 붙이기 위해)
 function scenarioOptions() {
-  const res = lineCapacity(state.steps, state.hours, state.demand);
-  const bn = state.steps.find((x) => x.name === res.bottleneck);
+  const CS = calcSteps();
+  const res = lineCapacity(CS, state.hours, state.demand);
+  const bn = CS.find((x) => x.name === res.bottleneck);
   const opts = [];
   if (bn.reworkRate > 0) opts.push({ type: 'rework', step: bn.name, amount: Math.min(99.9, (Math.min(0.028, bn.reworkRate) / bn.reworkRate) * 100), costM: 0 });
   else opts.push(null);
@@ -843,7 +915,7 @@ function runScenarios() {
   const valid = opts.filter(Boolean);
   state.simBusy = 'scen';
   render();
-  runJob('invest', [state.steps, valid, { hours: state.hours, demand: state.demand, marginWon: 1, reps: state.sim.reps, warmupHours: state.sim.warmupHours }])
+  runJob('invest', [calcSteps(), valid, { hours: state.hours, demand: state.demand, marginWon: 1, reps: state.sim.reps, warmupHours: state.sim.warmupHours }])
     .then((r) => {
       const byLabel = (o) => (o ? r.rows.find((x) => x.option.type === o.type && x.option.step === o.step) : null);
       state.scenRes = { key, base: r.base.throughput.mean, baseHalf: r.base.throughput.half, rows: opts.map(byLabel) };
@@ -859,7 +931,7 @@ function waterfallSection(sr) {
   const names = state.steps.map((x) => x.name);
   const pick = names.includes(state.wfStep) ? state.wfStep : sr.bottleneck;
   const i = names.indexOf(pick);
-  const w = lossWaterfall(state.steps[i], sr.steps[i], state.hours);
+  const w = lossWaterfall(calcSteps()[i], sr.steps[i], state.hours);
   const W = 760, L = 170, R = 150, RH = 30;
   const rows = [{ label: '계획 시간', h: w.totalH, kind: 'total' }, ...w.bars.map((b) => ({ ...b, kind: 'loss' })), { label: '양품 생산 시간', h: w.goodH, kind: 'good' }];
   const H = rows.length * RH + 34;
@@ -881,13 +953,13 @@ function waterfallSection(sr) {
   <section class="card" aria-label="손실 폭포">
     <div class="head"><h2>손실 폭포 · 어디서 시간을 잃나</h2>
       <label class="f">단계 <select id="wfStep">${names.map((n) => `<option ${n === pick ? 'selected' : ''}>${esc(n)}${n === sr.bottleneck ? ' (동적 병목)' : ''}</option>`).join('')}</select></label>
-      <span class="muted">계획 시간 = 설비 ${int(state.steps[i].machines)}대 × ${int(state.hours)} h/월 · 손실을 차례로 빼면 양품 생산 시간 · 시뮬레이션 측정값</span></div>
+      <span class="muted">계획 시간 = 설비 ${int(calcSteps()[i].machines)}대 × ${int(state.hours)} h/월 · 손실을 차례로 빼면 양품 생산 시간 · 시뮬레이션 측정값</span></div>
     <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:auto" role="img" aria-label="${esc(pick)} 손실 폭포">${bars}</svg>
     <div class="scroll"><table><thead><tr><th>손실</th><th>시간 [h/월]</th><th>계획 시간 대비 [%]</th><th>이상 속도 환산 [개/월]</th><th>줄이는 곳</th></tr></thead><tbody>
       ${w.bars.map((b) => `<tr class="${b === top ? 'warn' : ''}"><td><span class="swatch" style="background:${WF_COLOR[b.key]};box-shadow:none"></span> ${esc(b.label)}</td><td>${f1(b.h)}</td><td>${pct(b.share)}</td><td>${int(b.units)}</td><td class="muted">${{ planned: '비가동 분석 화면(외부 작업 전환·Auto kit·지침 현실화)', unplanned: 'MTTR 단축·예방 보전(투자 비교의 MTTR 안)', starved: '앞 단계 병목 해소·버퍼', blocked: '뒤 단계 앞 버퍼 증설(투자 비교의 버퍼 안)', speed: '설비 동작 분석 화면(고정 대기·유닛 점유)', rework: '재작업 원인 분석(불량 유형·LOT 이력)' }[b.key]}</td></tr>`).join('')}
       <tr><td><strong>양품 생산 시간</strong></td><td><strong>${f1(w.goodH)}</strong></td><td><strong>${pct(w.goodShare)}</strong></td><td><strong>${int(w.goodUnits)}</strong></td><td class="muted">≈ 이 단계 완성 수량</td></tr>
     </tbody></table></div>
-    <p class="muted" style="margin:0">${isBn ? `동적 병목 단계라 손실 1 h는 라인 생산량 약 ${f1(60 / state.steps[i].idealCtMin * 1)} 개/월(이상 속도 × 설비 1대분)로 바로 이어집니다. 가장 큰 손실: <strong>${esc(top.label)} ${f1(top.h)} h/월</strong>.` : '병목이 아닌 단계는 시간을 줄여도 라인 생산량이 바로 늘지 않습니다(자재 대기가 늘어날 뿐).'} 이상 속도 환산[개/월] = 손실 시간 × 60 ÷ 이상 CT[min/개·대].</p>
+    <p class="muted" style="margin:0">${isBn ? `동적 병목 단계라 손실 1 h는 라인 생산량 약 ${f1(60 / calcSteps()[i].idealCtMin * 1)} 개/월(이상 속도 × 설비 1대분)로 바로 이어집니다. 가장 큰 손실: <strong>${esc(top.label)} ${f1(top.h)} h/월</strong>.` : '병목이 아닌 단계는 시간을 줄여도 라인 생산량이 바로 늘지 않습니다(자재 대기가 늘어날 뿐).'} 이상 속도 환산[개/월] = 손실 시간 × 60 ÷ 이상 CT[min/개·대].</p>
   </section>`;
 }
 
@@ -895,7 +967,7 @@ function waterfallSection(sr) {
 function conclusionBar() {
   const chips = [];
   try {
-    const short = CELLS.map((c) => { const r = lineCapacity(state.cellSteps[c.id], state.hours, state.cellDemand[c.id]); return { c, r }; });
+    const short = CELLS.map((c) => { const r = lineCapacity(effSteps(c.id), state.hours, state.cellDemand[c.id]); return { c, r }; });
     const worst = short.reduce((a, b) => (b.r.capacity / Math.max(1, state.cellDemand[b.c.id]) < a.r.capacity / Math.max(1, state.cellDemand[a.c.id]) ? b : a));
     const lack = short.filter((x) => x.r.shortfall > 0).length;
     chips.push(['layout', '공장', `수요 미달 셀 <strong class="${lack ? 'bad' : 'ok'}">${lack}곳</strong> / ${CELLS.length}곳 · 가장 빠듯한 곳 ${esc(worst.c.name.split('·')[0].trim())}의 <strong>${esc(worst.r.bottleneck)}</strong>`]);
@@ -903,12 +975,12 @@ function conclusionBar() {
   try {
     const errs = state.steps.flatMap(validateStep);
     if (!errs.length) {
-      const res = lineCapacity(state.steps, state.hours, state.demand);
+      const res = lineCapacity(calcSteps(), state.hours, state.demand);
       const sr = state.simRes && state.simRes.key === simKey() ? state.simRes.res : null;
       if (sr) {
         const short = state.demand - sr.throughput.mean;
-        chips.push(['line', '라인', `동적 병목 <strong>${esc(sr.bottleneck)}</strong> · 시뮬레이션 ${int(sr.throughput.mean)} 개/월 · 수요 대비 <strong class="${short > 0 ? 'bad' : 'ok'}">${short > 0 ? `−${int(short)}` : `+${int(-short)}`}</strong>`]);
-      } else chips.push(['line', '라인', `정적 병목 <strong>${esc(res.bottleneck)}</strong> · ${int(res.capacity)} 개/월 · 수요 대비 ${res.shortfall > 0 ? `<strong class="bad">−${int(res.shortfall)}</strong>` : '충족'} <span class="muted">(시뮬레이션 전)</span>`]);
+        chips.push(['line', '라인', `${mixTag()}동적 병목 <strong>${esc(sr.bottleneck)}</strong> · 시뮬레이션 ${int(sr.throughput.mean)} 개/월 · 수요 대비 <strong class="${short > 0 ? 'bad' : 'ok'}">${short > 0 ? `−${int(short)}` : `+${int(-short)}`}</strong>`]);
+      } else chips.push(['line', '라인', `${mixTag()}정적 병목 <strong>${esc(res.bottleneck)}</strong> · ${int(res.capacity)} 개/월 · 수요 대비 ${res.shortfall > 0 ? `<strong class="bad">−${int(res.shortfall)}</strong>` : '충족'} <span class="muted">(시뮬레이션 전)</span>`]);
       const ir = state.invRes && state.invOpts && state.invRes.key === JSON.stringify([simKey(), state.demand, state.cellMargin[state.cellSel], state.invOpts]) ? state.invRes.res : null;
       if (ir && ir.rows[0]) chips.push(['line', '1순위 조치', `<strong>${esc(ir.rows[0].label)}</strong> · +${int(ir.rows[0].simDelta.mean)} 개/월 · 회수 ${Number.isFinite(ir.rows[0].paybackMonths) ? (ir.rows[0].paybackMonths < 1 ? `${f1(ir.rows[0].paybackMonths * 30)}일` : `${f1(ir.rows[0].paybackMonths)}개월`) : '불가'} · ${(() => { const S = sensNow(ir); if (!S) return ''; return S.keep ? `<span class="ok">가정 ±${state.sim.sensPct} %에도 유지${S.phys ? '' : '(경제 가정)'}</span>` : '<strong class="bad">가정에 따라 바뀜</strong>'; })()}`]);
       else chips.push(['line', '1순위 조치', '<span class="muted">투자안 평가 실행 시 표시</span>']);
@@ -962,7 +1034,7 @@ function scenMsgHtml() {
 }
 // 화면 맨 아래: 다음 화면으로 이어지는 한 줄 + 버튼
 function nextStep(view) {
-  const L3 = (() => { try { return lineCapacity(state.cellSteps[state.cellSel], state.hours, state.cellDemand[state.cellSel]); } catch { return null; } })();
+  const L3 = (() => { try { return lineCapacity(calcSteps(), state.hours, state.cellDemand[state.cellSel]); } catch { return null; } })();
   const bnSlot = (() => { if (!L3) return null; const c = curCell(); const i = state.cellSteps[state.cellSel].findIndex((x) => x.name === L3.bottleneck); return c.slots[i] || null; })();
   const bnModel = bnSlot ? state.selection[bnSlot] : null;
   const seqOk = bnModel && state.equips.some((e) => e.id === bnModel);
@@ -1874,7 +1946,7 @@ function availLinkHtml(res) {
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function viewDirty(view) {
   if (view === 'layout') return !sameJson(state.selection, DEFAULT_SELECTION) || Object.keys(state.draft).length > 0 || CELLS.some((c) => state.cellDemand[c.id] !== c.demand || state.cellMargin[c.id] !== c.marginWon) || state.budgetM !== 800 || state.pfOnlyFit;
-  if (view === 'line') return state.hours !== HOURS || !sameJson(state.sim, SIM_DEFAULT()) || CELLS.some((c) => !sameJson(state.cellSteps[c.id], defaultCellSteps(c.id, state.selection)));
+  if (view === 'line') return state.hours !== HOURS || !sameJson(state.sim, SIM_DEFAULT()) || CELLS.some((c) => !sameJson(state.cellMix[c.id], MIX_DEFAULT())) || CELLS.some((c) => !sameJson(state.cellSteps[c.id], defaultCellSteps(c.id, state.selection)));
   if (view === 'seq') return Object.values(state.seqEdits).some((e) => Object.keys(e).length > 0) || state.equipSel !== state.selection.AOI || state.equips.length !== equipList().length || !!state.autoText || Object.values(state.audit).some(Boolean);
   if (view === 'down') { const d = DT_DEFAULT(); return ['csv', 'autoRemainPct', 'lossWonPerHour', 'kitInvestM', 'lineStep'].some((k) => state.dt[k] !== d[k]) || Object.keys(state.dtApplied).length > 0; }
   if (view === 'loss') { const d = LOSS_DEFAULT(); return state.loss.name !== d.name || state.loss.thresholdS !== null || !sameJson(state.loss.ownerOf, d.ownerOf) || !!state.conv.raw || Object.keys(state.logAvail).length > 0; }
@@ -1897,7 +1969,7 @@ function resetView(view) {
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false; syncEquip(Object.keys(SLOTS));
   }
   if (view === 'line') {
-    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null; state.invOpts = null; state.invOptsEdited = false;
+    state.hours = HOURS; state.sim = SIM_DEFAULT(); state.simRes = null; state.sweepRes = null; state.invRes = null; state.sensRes = null; state.scenRes = null; state.invOpts = null; state.invOptsEdited = false; state.cellMix = Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])); state.mixView = 'all';
     for (const c of CELLS) state.cellSteps[c.id] = defaultCellSteps(c.id, state.selection);
     state.dtApplied = {}; state.logAvail = {}; state.logAvailAuto = false;
   }
@@ -1914,7 +1986,7 @@ function scenarioData() {
   const L = state.loss; const sample = L.name === LOSS_DEFAULT().name;
   const d = state.dt;
   return JSON.parse(JSON.stringify({
-    hours: state.hours, cellSel: state.cellSel, cellSteps: state.cellSteps, cellDemand: state.cellDemand, cellMargin: state.cellMargin, selection: state.selection,
+    hours: state.hours, cellSel: state.cellSel, cellSteps: state.cellSteps, cellMix: state.cellMix, cellDemand: state.cellDemand, cellMargin: state.cellMargin, selection: state.selection,
     budgetM: state.budgetM, sim: state.sim, invOpts: state.invOpts, pfOnlyFit: state.pfOnlyFit,
     dt: { csv: d.csv, name: d.name, autoRemainPct: d.autoRemainPct, lossWonPerHour: d.lossWonPerHour, kitInvestM: d.kitInvestM, lineStep: d.lineStep },
     dtApplied: state.dtApplied, logAvail: state.logAvail, logAvailAuto: state.logAvailAuto,
@@ -1926,7 +1998,7 @@ function scenarioData() {
 function applyScenario(data) {
   resetAll();
   state.hours = data.hours; state.cellSel = data.cellSel; state.selection = { ...data.selection };
-  state.cellSteps = JSON.parse(JSON.stringify(data.cellSteps)); state.cellDemand = { ...data.cellDemand }; state.cellMargin = { ...data.cellMargin };
+  state.cellSteps = JSON.parse(JSON.stringify(data.cellSteps)); state.cellMix = JSON.parse(JSON.stringify(data.cellMix)); state.mixView = 'all'; state.cellDemand = { ...data.cellDemand }; state.cellMargin = { ...data.cellMargin };
   state.budgetM = data.budgetM; state.sim = { ...data.sim }; state.invOpts = data.invOpts ? data.invOpts.map((o) => ({ ...o })) : null; state.invOptsEdited = !!data.invOpts; state.pfOnlyFit = data.pfOnlyFit;
   state.dt = { ...DT_DEFAULT(), ...data.dt }; state.dtApplied = JSON.parse(JSON.stringify(data.dtApplied));
   state.logAvail = JSON.parse(JSON.stringify(data.logAvail)); state.logAvailAuto = data.logAvailAuto;
@@ -2003,7 +2075,7 @@ function resetAll() {
 // 한눈에(셀별 CAPA ÷ 수요 차트) → 셀을 누르거나 마우스를 올리면 '왜 부족한가 TOP 3' → 안건 진척 관리
 const EQ_LOSS_LABEL = { bm: '고장', micro: '짧은 정지', pm: 'PM', setup: '모델 교체', starved: '자재 대기', blocked: '배출 대기', idle_other: '기타 대기', idle_unknown: '원인 미확인 대기' };
 function cellWhy(c) {
-  const lc = lineCapacity(state.cellSteps[c.id], state.hours, state.cellDemand[c.id]);
+  const lc = lineCapacity(effSteps(c.id), state.hours, state.cellDemand[c.id]);
   const bi = lc.rows.findIndex((x) => x.name === lc.bottleneck);
   const sid = c.slots[bi]; const model = state.selection[sid];
   let inner = null;

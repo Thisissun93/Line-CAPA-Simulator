@@ -5,12 +5,13 @@ import { HOURS, CELLS, SLOTS, MODELS, DEFAULT_SELECTION, SAMPLE_DT } from '../sr
 import { cellSteps } from '../src/layout.js';
 import { lineCapacity } from '../src/capa.js';
 import { LOSS_BUCKETS, OWNERS } from '../src/statelog.js';
+import { MIX_DEFAULT, sampleMix } from '../src/mix.js';
 
 const SAMPLE = '예시 로그 7일(합성)';
 const steps = (sel = DEFAULT_SELECTION) => Object.fromEntries(CELLS.map((c) => [c.id, cellSteps(c, SLOTS, MODELS, sel)]));
 const ctx = { cells: CELLS, slots: SLOTS, models: MODELS, defaultSteps: steps(), equipIds: ['AOI-A', 'AOI-B', 'PRT-1'], ownerKeys: Object.keys(LOSS_BUCKETS), owners: OWNERS, sampleLossName: SAMPLE };
 const base = () => ({
-  hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
+  hours: HOURS, cellSel: 'L3', cellSteps: steps(), cellMix: Object.fromEntries(CELLS.map((c) => [c.id, MIX_DEFAULT()])), cellDemand: Object.fromEntries(CELLS.map((c) => [c.id, c.demand])), cellMargin: Object.fromEntries(CELLS.map((c) => [c.id, c.marginWon])),
   selection: { ...DEFAULT_SELECTION }, budgetM: 800, sim: { warmupHours: 72, reps: 5, marginWon: 2000, sensPct: 20 }, invOpts: null, pfOnlyFit: false,
   dt: { csv: SAMPLE_DT, name: '작업 지침', autoRemainPct: 20, lossWonPerHour: 1500000, kitInvestM: 80, lineStep: '① 솔더 인쇄' }, dtApplied: {}, logAvail: {}, logAvailAuto: false,
   loss: { name: SAMPLE, thresholdS: null, ownerOf: Object.fromEntries(Object.entries(LOSS_BUCKETS).map(([k, v]) => [k, v.owner])), csv: '', timerCsv: '', timerCustom: false },
@@ -104,4 +105,13 @@ test('직접 넣은 타이머 로그는 예시 상태 로그와 함께여도 남
   assert.equal(p.data.loss.timerCsv, d.loss.timerCsv);
   const e = base(); e.loss.timerCustom = true; e.loss.timerCsv = '';
   assert.throws(() => parseScenario(file(e), ctx), /타이머/);
+});
+
+test('혼류 입력도 왕복하고, 이전 파일(cellMix 없음)은 단일 제품으로 연다 · 잘못된 혼류는 거부', () => {
+  const d = base(); d.cellMix.L3 = sampleMix(d.cellSteps.L3.map((x) => x.name));
+  assert.deepEqual(parseScenario(file(d), ctx).data.cellMix, d.cellMix);
+  const old = base(); delete old.cellMix;
+  assert.deepEqual(parseScenario(file(old), ctx).data.cellMix.L3, MIX_DEFAULT());
+  const bad = base(); bad.cellMix.L3 = { ...sampleMix(bad.cellSteps.L3.map((x) => x.name)) }; bad.cellMix.L3.models[0].share = 10;
+  assert.throws(() => parseScenario(file(bad), ctx), /비율 합/);
 });
